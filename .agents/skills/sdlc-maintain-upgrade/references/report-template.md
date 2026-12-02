@@ -20,6 +20,7 @@
 - Exact SHA:
 - Package version:
 - Candidate product version:
+- Local revision inherited from the accepted source, or explicit target revision and its historical basis:
 
 ## Reviewed upstream changes
 

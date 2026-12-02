@@ -48,6 +48,7 @@
 
 使用本仓库干净 checkout 和单独获取的干净上游 Git checkout。维护者显式获取并
 选择版本；不得自动跟随 `main`，也不得删除已接受的锁文件来绕过验证。
+跨版本准备还需写好 Unreleased 条目并设置 `SDLC_RELEASE_TIME`。下例默认沿用本地迭代号，历史补记的参数见[版本与回退](#版本与回退)。
 
 ```sh
 uv sync --locked
@@ -126,7 +127,22 @@ JSON 审查是显式本地流程记录，不是加密身份证明，也不是防
 
 产品版本与锁定的上游 package version 对齐，格式固定为 `<上游版本>-sdlc.<本地迭代号>`。`plugin-metadata.json` 是机器版本来源，构建时必须与 `upstream.lock.json.version` 匹配；不匹配直接失败。具体发布版本与时间记录在 `CHANGELOG.md`。
 
-上游 package version 发生变化时，`tools/upgrade.py prepare` 在 detached 候选中把产品版本重置为 `<新上游版本>-sdlc.1`，并把已接受源码 `CHANGELOG.md` 的 Unreleased 笔记提升为该版本的首条已发布记录，使机器版本、变更记录和构建身份进入同一 `candidate_digest`。准备前源码工作树必须干净且已写好 Unreleased 条目，并在环境中设置 `SDLC_RELEASE_TIME`（`YYYY-MM-DD HH:MM:SS +08:00`）；`prepare` 只读取该变量名，不编造发布说明，也不经其他别名间接赋值。缺少说明时需先独立授权补写并提交，不能假定一次调用即可完成跨版本候选。同版本演练不提升 CHANGELOG，也不要求该时间变量。同一上游版本内的本地功能/本地化迭代不由升级工具自动猜测，由维护者使用 `tools/version-tool.sh sdlc.N` 显式设置本地迭代号。版本字符串不能替代准确提交 SHA 和 `BUILD.json.build_id`。
+| 场景 | 操作 | 本地迭代号 |
+| --- | --- | --- |
+| 普通上游升级 | `tools/upgrade.py prepare` | 从已接受源码的 `plugin-metadata.json` 读取并沿用当前值 |
+| 跨上游版本时一次性补记历史迭代 | 经维护者明确批准，在同一命令追加 `--local-revision N` | `N` 为补记后的最终正整数，须严格大于当前值 |
+| 同一上游版本内发布本地迭代 | `tools/version-tool.sh sdlc.N` | 由维护者显式提高迭代号并重新生成构建产物 |
+| 同一上游版本演练 | `tools/upgrade.py prepare` | 沿用完整产品版本，不接受 `--local-revision` |
+
+例如，当前迭代号为 4，维护者批准补记 2 次历史迭代，跨版本准备时传入 `--local-revision 6`。
+从同一已接受源码重做这次候选，仍传入 6。该候选被接受后，后续普通上游升级省略此参数即沿用 6。
+历史条目保留原版本号。工具从已接受的当前版本和本次显式目标确定迭代号，不扫描历史求和，也不从环境变量取值。
+
+跨版本准备前，已接受源码的工作树须干净，`CHANGELOG.md` 的 Unreleased 须含本次发布说明。
+补记时在说明中记录历史依据、补记数和最终迭代号。缺少说明时需先独立授权补写并提交。
+设置 `SDLC_RELEASE_TIME`（`YYYY-MM-DD HH:MM:SS +08:00`）后，`prepare` 将
+Unreleased 提升为候选版本的首条发布记录，使机器版本、变更记录和构建身份进入同一 `candidate_digest`。
+同版本演练保留 Unreleased，且无需设置发布时间。具体构建仍以准确提交 SHA 和 `BUILD.json.build_id` 标识。
 
 回退时选择较早的已接受源码/分发提交，再按客户端流程重新加载缓存或重装并验证。不得删除项目数据。
 

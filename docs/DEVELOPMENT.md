@@ -6,7 +6,7 @@
 共用的发现信息；`presentation` 是构建输入，不原样写入宿主清单。生成器将其
 映射为 Codex 的 `interface`、Claude 的 `displayName`、Cursor 的 `logo` 及
 Marketplace 展示字段。`src/assets/` 中的图标复制到 `dist/assets/`，并纳入构建摘要。
-产品版本使用 `<锁定上游版本>-sdlc.<本地迭代号>`。上游版本变化时本地迭代号从 1 重新开始，同一上游版本的本地产品迭代由维护者显式递增。使用 `tools/version-tool.sh sdlc.N` 设置本地迭代号并重新生成构建产物；发布历史维护在 `CHANGELOG.md`。普通代码变更不创建或移动 tag；准确提交 SHA 与 `BUILD.json.build_id` 继续标识具体构建。
+产品版本使用 `<锁定上游版本>-sdlc.<本地迭代号>`。升级上游时默认沿用已接受的本地迭代号。跨版本补记历史迭代时，维护者在准备候选时指定最终目标值。同一上游版本内的本地发版使用 `tools/version-tool.sh sdlc.N` 显式递增，并重新生成构建产物。具体规则见[升级指南](UPGRADING.md#版本与回退)，发布历史记录在 `CHANGELOG.md`。普通代码变更不创建或移动 tag；准确提交 SHA 与 `BUILD.json.build_id` 继续标识具体构建。
 
 根目录保存实现源码。`src/upstream/templates/commands` 保留上游英文原文；
 `src/templates` 和 `src/scripts` 保存已记录的移植差异；`src/adapters/` 提供

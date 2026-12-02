@@ -18,7 +18,7 @@ SDLC AI SPEC 是锁定版本 Spec Kit 的产品化移植，不是独立演进的
 这是面向用户作用域的独立源码移植，来源为 **GitHub, Inc. 的 Spec Kit**，采用 MIT 许可证。
 准确上游来源、版本与提交由 `upstream.lock.json` 锁定。
 
-产品版本与锁定上游版本对齐，格式为 `<上游版本>-sdlc.<本地迭代号>`。当前版本以机器元数据和构建产物为准，发布历史见 [CHANGELOG.md](CHANGELOG.md)。同一上游版本的本地迭代使用 `tools/version-tool.sh` 设置。
+产品版本格式为 `<上游版本>-sdlc.<本地迭代号>`。升级上游时默认沿用已接受产品的本地迭代号，同一上游版本内的本地发版由维护者显式递增。当前版本以机器元数据和构建产物为准。历史迭代补记见[升级指南](docs/UPGRADING.md#版本与回退)，已发布版本见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 本地资料库存储扩展
 

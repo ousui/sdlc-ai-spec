@@ -163,9 +163,8 @@ _RELEASE_TIME = re.compile(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \+08:00\Z')
 def promote_unreleased_changelog(text: str, new_version: str, release_time: str) -> str:
     """Move accepted Unreleased notes into the candidate's first released heading.
 
-    prepare resets the machine version on an upstream package change, and
-    engineering checks require CHANGELOG to match that version. The notes must
-    already exist on the accepted source; this helper does not invent them.
+    The release heading must match the candidate product version. The notes
+    must already exist on the accepted source.
     """
     if not _RELEASE_TIME.fullmatch(release_time):
         raise ValueError('SDLC_RELEASE_TIME must use YYYY-MM-DD HH:MM:SS +08:00')
@@ -176,7 +175,7 @@ def promote_unreleased_changelog(text: str, new_version: str, release_time: str)
         raise ValueError('CHANGELOG must contain an Unreleased section before released versions')
     body = match.group('body').strip()
     if not body or not re.search(r'(?m)^-\s+\S', body):
-        raise ValueError('Upstream version reset requires Unreleased CHANGELOG notes on the accepted source')
+        raise ValueError('Upstream upgrade requires Unreleased CHANGELOG notes on the accepted source')
     release_date = release_time[:10]
     replacement = (
         f'## Unreleased\n\n## {new_version} — {release_date}\n\n'
@@ -185,7 +184,7 @@ def promote_unreleased_changelog(text: str, new_version: str, release_time: str)
     return text[:match.start()] + replacement + text[match.end():]
 
 
-def product_version(upstream_version: str, revision: int = 1) -> str:
+def product_version(upstream_version: str, revision: int) -> str:
     if not isinstance(upstream_version, str) or not upstream_version.strip():
         raise ValueError('Upstream package version is missing')
     if type(revision) is not int or revision < 1:
@@ -193,7 +192,7 @@ def product_version(upstream_version: str, revision: int = 1) -> str:
     return upstream_version + '-sdlc.' + str(revision)
 
 
-def prepare(root: Path, upstream: Path, out: Path, ref: str) -> dict:
+def prepare(root: Path, upstream: Path, out: Path, ref: str, *, local_revision: int | None = None) -> dict:
     root, upstream, out = root.resolve(), upstream.resolve(), out.absolute()
     if not ref or ref.startswith('-'):
         raise ValueError('An explicit upstream commit or tag is required')
@@ -213,20 +212,30 @@ def prepare(root: Path, upstream: Path, out: Path, ref: str) -> dict:
         raise ValueError('Candidate record already exists')
     old = json.loads((root/'upstream.lock.json').read_text())
     new, changes = candidate_lock(upstream, old, commit, ref)
+    metadata = json.loads(run('git', 'show', base + ':plugin-metadata.json', cwd=root))
+    current_version = metadata['version']
+    match = re.fullmatch(re.escape(old['version']) + r'-sdlc\.([1-9][0-9]*)', current_version)
+    if not match:
+        raise ValueError(f'Accepted product version {current_version!r} does not match the upstream lock')
+    revision = int(match[1])
+    if local_revision is not None:
+        if new['version'] == old['version']:
+            raise ValueError('--local-revision only applies to an upstream version change')
+        if type(local_revision) is not int or local_revision <= revision:
+            raise ValueError(f'--local-revision must be an absolute integer greater than {revision}')
+        revision = local_revision
+    target_version = product_version(new['version'], revision)
     out.parent.mkdir(parents=True, exist_ok=True)
     record = {'base_sha': base, 'base_lock_sha256': hashlib.sha256((root/'upstream.lock.json').read_bytes()).hexdigest(),
               'source_root': str(root), 'candidate_root': str(out), 'upstream_root': str(upstream),
-              'upstream_sha': commit, 'changes': changes, 'status': 'PREPARING'}
+              'upstream_sha': commit, 'changes': changes, 'status': 'PREPARING',
+              'base_product_version': current_version, 'candidate_product_version': target_version}
     run('git', 'worktree', 'add', '--detach', str(out), base, cwd=root)
     try:
         (out/'upstream.lock.json').write_text(json.dumps(new, indent=2)+'\n')
-        # Product versions track the locked upstream package plus an SDLC-local
-        # revision. A new upstream version resets the local revision to 1;
-        # same-upstream local iterations are deliberate maintainer changes.
-        if new['version'] != old.get('version'):
+        if new['version'] != old['version']:
             metadata_path = out / 'plugin-metadata.json'
-            metadata = json.loads(metadata_path.read_text(encoding='utf-8'))
-            metadata['version'] = product_version(new['version'])
+            metadata['version'] = target_version
             metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
             changelog_path = out / 'CHANGELOG.md'
             changelog_path.write_text(
@@ -341,6 +350,9 @@ def main() -> int:
     q.add_argument('--upstream', type=Path, required=True)
     q.add_argument('--ref', required=True)
     q.add_argument('--out', type=Path, required=True)
+    q.add_argument('--local-revision', type=int, metavar='N',
+                   help='Approved absolute local revision for this upstream version change; '
+                        'default: inherit the accepted product revision')
     q = sub.add_parser('refresh-localization', help='Resume a candidate after reviewed incremental translation only')
     q.add_argument('--record', type=Path, required=True)
     q.add_argument('--review', type=Path, required=True)
@@ -352,7 +364,7 @@ def main() -> int:
     args = p.parse_args()
     try:
         if args.action == 'prepare':
-            result = prepare(ROOT,args.upstream,args.out,args.ref)
+            result = prepare(ROOT,args.upstream,args.out,args.ref,local_revision=args.local_revision)
         elif args.action == 'refresh-localization':
             result = refresh_localization(args.record,args.review)
         else:

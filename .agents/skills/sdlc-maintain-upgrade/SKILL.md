@@ -16,7 +16,7 @@ The user's target is: `$ARGUMENTS`.
 1. User instructions for this maintenance run take precedence over defaults in this skill, subject to repository permissions and safety constraints.
 2. Read the repository-root `AGENTS.md`, then `README.md`, `docs/DEVELOPMENT.md`, `docs/UPGRADING.md`, `docs/LOCALIZATION.md`, `docs/NAMING.md`, `docs/naming-map.json`, `plugin-metadata.json`, and `upstream.lock.json` before writes.
 3. The authoritative deterministic tools are `tools/upgrade.py`, `tools/localize.py`, `tools/port.py`, `tools/build.py`, and `tools/verify.py`. Do not duplicate or weaken their rules inside this skill.
-4. Preserve the existing 11 public product Skills and their execution behavior. This maintenance Skill is repository infrastructure and must never enter `dist/skills`, product manifests, or Marketplace skill inventory.
+4. Preserve the existing 13 public product Skills and their execution behavior. This maintenance Skill is repository infrastructure and must never enter `dist/skills`, product manifests, or Marketplace skill inventory.
 5. Never modify tests, checkers, ignore rules, adapters, or accepted product behavior merely to make a target upstream version pass. A required change outside the approved localization recovery path is a separate maintenance change and this run stops with `REVIEW_REQUIRED`.
 6. Default completion is a **verified, uncommitted detached candidate plus a concise difference report**. Do not call formal `upgrade.py accept`, commit the candidate, push, merge, tag, release, or rewrite the source worktree unless the user separately authorizes that effect.
 7. Do not read or modify real business project `.sdlc` data during this workflow.
@@ -80,6 +80,8 @@ From the clean accepted source checkout, run the repository's locked environment
 
 If the frozen target package version differs from the locked upstream version, the accepted source `CHANGELOG.md` Unreleased section must already contain the release notes on a **clean** worktree, and `SDLC_RELEASE_TIME` must already be set in the environment to `YYYY-MM-DD HH:MM:SS +08:00`. `prepare` reads that exact variable from the process environment and promotes those notes into the candidate; it does not invent notes or invent a time. If Unreleased notes are missing, stop for a separate authorized source update before prepare. Same-upstream rehearsals do not promote CHANGELOG and do not require `SDLC_RELEASE_TIME`.
 
+Before a cross-version `prepare`, check the accepted Unreleased notes for a one-time historical adjustment approved for the frozen target. If recorded, use its documented basis and append `--local-revision N` with that exact final revision, a positive integer greater than the accepted revision. Otherwise inherit the local revision from the accepted `plugin-metadata.json`. Use the same target number on retries from that source. Once accepted, future upstream upgrades inherit it automatically. Keep published version entries as recorded. Omit the option on same-upstream rehearsals. Use `tools/version-tool.sh sdlc.N` for a separate local release on the same upstream.
+
 ```sh
 # Cross-version only. Do not alias through another variable name.
 export SDLC_RELEASE_TIME='YYYY-MM-DD HH:MM:SS +08:00'
@@ -92,6 +94,8 @@ uv run --locked python -B tools/upgrade.py prepare \
 ```
 
 `$CANDIDATE` must be a new external directory. Read the command exit status, the candidate worktree state, and the sibling `*.upgrade.json`; do not manufacture a status when prepare fails before a record exists.
+
+For a ready candidate or localization recovery, compare the record's `base_product_version` with the accepted `plugin-metadata.json`, and `candidate_product_version` with both the expected target version determined above and the candidate's `plugin-metadata.json`. For a legacy record without those display fields, read `plugin-metadata.json` at the recorded `base_sha` and in the candidate to check the same versions, keeping the original record, freeze checks and authorization requirements intact. If an approved adjustment was omitted, prepare a fresh candidate with the recorded final revision before proceeding.
 
 Interpret the resulting state:
 
@@ -233,7 +237,7 @@ If verification fails, preserve evidence and classify the cause. Localization ma
 Use `references/report-template.md`. Report:
 
 - accepted source branch/HEAD and locked upstream identity;
-- frozen target tag/ref, exact SHA, package version and resulting candidate product version;
+- frozen target tag/ref, exact SHA, package version, resulting candidate product version and whether the local revision was inherited or explicitly adjusted;
 - upstream change classification and any behavior changes adopted;
 - localization items changed and actual reviewer identity;
 - candidate path and exact digest;

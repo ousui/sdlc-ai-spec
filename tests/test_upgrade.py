@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 from upgrade import (source_digest,candidate_lock,check_accept,blob,prepare,product_version,
@@ -65,21 +66,22 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual(new['tag'], '1'*40)
             self.assertEqual(changes, [])
 
-    def test_prepare_promotes_unreleased_notes_when_upstream_version_resets(self):
+    def test_prepare_promotes_unreleased_notes_for_target_product_version(self):
         sample = (
-            '# log\n\n## Unreleased\n\n- 锁定上游并重置产品版本。\n\n'
-            '## 9.9.9-sdlc.2 — 2026-09-16\n\n- old\n'
+            '# log\n\n## Unreleased\n\n- 锁定新上游并沿用本地迭代号。\n\n'
+            '## 8.8.8-sdlc.2 — 2026-09-16\n\n- old\n'
         )
-        promoted = promote_unreleased_changelog(sample, '8.8.8-sdlc.1', '2026-09-16 22:30:00 +08:00')
-        self.assertIn('## Unreleased\n\n## 8.8.8-sdlc.1 — 2026-09-16\n', promoted)
+        target = '9.9.9-sdlc.2'
+        promoted = promote_unreleased_changelog(sample, target, '2026-09-16 22:30:00 +08:00')
+        self.assertIn(f'## Unreleased\n\n## {target} — 2026-09-16\n', promoted)
         self.assertIn('最后发版时间：2026-09-16 22:30:00 +08:00', promoted)
-        self.assertIn('- 锁定上游并重置产品版本。', promoted)
-        self.assertIn('## 9.9.9-sdlc.2 — 2026-09-16', promoted)
+        self.assertIn('- 锁定新上游并沿用本地迭代号。', promoted)
+        self.assertIn('## 8.8.8-sdlc.2 — 2026-09-16', promoted)
         with self.assertRaisesRegex(ValueError, 'Unreleased CHANGELOG notes'):
-            promote_unreleased_changelog('# log\n\n## Unreleased\n\n## 9.9.9-sdlc.2 — 2026-09-16\n',
-                                         '8.8.8-sdlc.1', '2026-09-16 22:30:00 +08:00')
+            promote_unreleased_changelog('# log\n\n## Unreleased\n\n## 8.8.8-sdlc.2 — 2026-09-16\n',
+                                         target, '2026-09-16 22:30:00 +08:00')
         with self.assertRaisesRegex(ValueError, 'SDLC_RELEASE_TIME'):
-            promote_unreleased_changelog(sample, '8.8.8-sdlc.1', '')
+            promote_unreleased_changelog(sample, target, '')
 
     def _git(self, cwd: Path, *args: str) -> str:
         return subprocess.run(['git', *args], cwd=cwd, check=True, text=True,
@@ -93,7 +95,8 @@ class UpgradeTests(unittest.TestCase):
             + section
             + f'## {version} — 2026-09-16\n\n'
             '最后发版时间：2026-09-16 11:15:56 +08:00\n\n'
-            '- fixture baseline\n',
+            '- fixture baseline\n\n'
+            '## 0.9.0-sdlc.2 — 2026-09-01\n\n- historical local iterations\n',
             encoding='utf-8',
         )
 
@@ -101,7 +104,11 @@ class UpgradeTests(unittest.TestCase):
         source = Path(temp) / 'source'
         ignore = shutil.ignore_patterns('.git', '.venv', '__pycache__', '.pytest_cache')
         shutil.copytree(ROOT, source, ignore=ignore)
-        meta = json.loads((source / 'plugin-metadata.json').read_text(encoding='utf-8'))
+        meta_path = source / 'plugin-metadata.json'
+        meta = json.loads(meta_path.read_text(encoding='utf-8'))
+        locked = json.loads((source / 'upstream.lock.json').read_text(encoding='utf-8'))
+        meta['version'] = f"{locked['version']}-sdlc.4"
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         self._write_fixture_changelog(source / 'CHANGELOG.md', version=meta['version'], unreleased=unreleased)
         self._git(source, 'init', '-q')
         self._git(source, 'config', 'user.name', 'Fixture')
@@ -147,24 +154,90 @@ class UpgradeTests(unittest.TestCase):
                 self.assertEqual(record['status'], 'CANDIDATE_READY')
                 self.assertEqual(record['candidate_digest'], source_digest(out))
                 self.assertEqual(json.loads((out / 'plugin-metadata.json').read_text())['version'],
-                                 '9.9.9-sdlc.1')
+                                 '9.9.9-sdlc.4')
                 changelog = (out / 'CHANGELOG.md').read_text(encoding='utf-8')
-                self.assertIn('## 9.9.9-sdlc.1 — 2026-09-16', changelog)
+                self.assertIn('## 9.9.9-sdlc.4 — 2026-09-16', changelog)
                 self.assertIn('最后发版时间：2026-09-16 23:25:00 +08:00', changelog)
                 self.assertIn('- 跨版本升级说明。', changelog)
                 build = json.loads((out / 'dist/BUILD.json').read_text(encoding='utf-8'))
-                self.assertEqual(build['product_version'], '9.9.9-sdlc.1')
+                self.assertEqual(build['product_version'], '9.9.9-sdlc.4')
                 self.assertEqual(build['inputs']['CHANGELOG.md'],
                                  __import__('hashlib').sha256(
                                      (out / 'CHANGELOG.md').read_bytes()).hexdigest())
                 self.assertEqual(before, source_digest(source))
-                self.assertEqual((source / 'CHANGELOG.md').read_text(encoding='utf-8').count('9.9.9-sdlc.1'), 0)
+                self.assertNotIn('9.9.9-sdlc.4', (source / 'CHANGELOG.md').read_text(encoding='utf-8'))
             finally:
                 if env_backup is None:
                     os.environ.pop('SDLC_RELEASE_TIME', None)
                 else:
                     os.environ['SDLC_RELEASE_TIME'] = env_backup
                 self._cleanup_prepare_out(source, out)
+
+    def test_prepare_explicit_revision_is_repeatable_and_inherited_by_next_upgrade(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
+            'SDLC_RELEASE_TIME': '2026-09-16 23:25:00 +08:00',
+        }):
+            source, upstream, before = self._make_prepare_fixture(
+                temp, unreleased='- 补记两次历史迭代。', bump_version='9.9.8')
+            first = Path(temp) / 'first'
+            command = [
+                sys.executable, '-B', str(source / 'tools/upgrade.py'), 'prepare',
+                '--upstream', str(upstream), '--ref', 'HEAD', '--out', str(first), '--local-revision', '6',
+            ]
+            result = subprocess.run(command, cwd=source, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            first_record = json.loads(result.stdout)
+            self.assertEqual(first_record['status'], 'CANDIDATE_READY')
+            saved_record = json.loads((Path(temp) / 'first.upgrade.json').read_text())
+            self.assertEqual(saved_record['base_product_version'],
+                             json.loads((source / 'plugin-metadata.json').read_text())['version'])
+            self.assertEqual(saved_record['candidate_product_version'], '9.9.8-sdlc.6')
+            version_check = subprocess.run([str(first / 'tools/version-tool.sh'), '--check'], cwd=first,
+                                           capture_output=True, text=True, check=True, timeout=30)
+            self.assertEqual(version_check.stdout.strip(), '9.9.8-sdlc.6')
+            changelog = first / 'CHANGELOG.md'
+            promoted = changelog.read_text(encoding='utf-8')
+            self.assertEqual(promoted.count('## 9.9.8-sdlc.6 — '), 1)
+            self.assertIn('## 0.9.0-sdlc.2 — ', promoted)
+
+            retry = prepare(source, upstream, Path(temp) / 'retry', 'HEAD', local_revision=6)
+            self.assertEqual(retry['candidate_digest'], first_record['candidate_digest'])
+            self.assertEqual(source_digest(source), before)
+
+            # Simulate the next accepted, clean source solely inside the fixture.
+            changelog.write_text(promoted.replace('## Unreleased\n', '## Unreleased\n\n- 下一次升级。\n', 1),
+                                 encoding='utf-8')
+            self._git(first, 'add', '-A')
+            self._git(first, 'commit', '-qm', 'fixture accepted revision and next notes')
+            package = upstream / 'pyproject.toml'
+            package.write_text(package.read_text().replace('version = "9.9.8"', 'version = "9.9.9"', 1))
+            self._git(upstream, 'commit', '-qam', 'next fixture upstream')
+            following = Path(temp) / 'following'
+            prepare(first, upstream, following, 'HEAD')
+            self.assertEqual(json.loads((following / 'plugin-metadata.json').read_text())['version'],
+                             '9.9.9-sdlc.6')
+            self.assertIn('## 9.9.8-sdlc.6 — ', (following / 'CHANGELOG.md').read_text())
+
+    def test_prepare_rejects_invalid_revisions_and_mismatched_source_version(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {
+            'SDLC_RELEASE_TIME': '2026-09-16 23:25:00 +08:00',
+        }):
+            source, upstream, before = self._make_prepare_fixture(
+                temp, unreleased='- 跨版本升级。', bump_version='9.9.9')
+            for value in (0, 3, 4, True, '6'):
+                with self.subTest(local_revision=value), self.assertRaisesRegex(ValueError, '--local-revision'):
+                    prepare(source, upstream, Path(temp) / f'invalid-{value}', 'HEAD', local_revision=value)
+            self.assertEqual(source_digest(source), before)
+
+            metadata_path = source / 'plugin-metadata.json'
+            metadata = json.loads(metadata_path.read_text())
+            metadata['version'] = '8.8.8-sdlc.4'
+            metadata_path.write_text(json.dumps(metadata))
+            self._write_fixture_changelog(source / 'CHANGELOG.md', version=metadata['version'],
+                                          unreleased='- 跨版本升级。')
+            self._git(source, 'commit', '-qam', 'fixture metadata disagrees with source lock')
+            with self.assertRaisesRegex(ValueError, 'upstream lock'):
+                prepare(source, upstream, Path(temp) / 'wrong-source-version', 'HEAD')
 
     def test_prepare_cross_version_fails_closed_without_notes_or_time(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -222,6 +295,8 @@ class UpgradeTests(unittest.TestCase):
                                  json.loads((source / 'plugin-metadata.json').read_text())['version'])
                 self.assertNotIn('最后发版时间：2026-09-16 23:25:00 +08:00',
                                  (out / 'CHANGELOG.md').read_text(encoding='utf-8'))
+                with self.assertRaisesRegex(ValueError, 'upstream version change'):
+                    prepare(source, upstream, Path(temp) / 'same-with-override', 'HEAD', local_revision=6)
                 self.assertEqual(before, source_digest(source))
             finally:
                 if env_backup is None:
@@ -232,10 +307,8 @@ class UpgradeTests(unittest.TestCase):
 
     def test_product_version_aligns_upstream_and_local_revision(self):
         upstream=json.loads((ROOT/'upstream.lock.json').read_text())['version']
-        self.assertEqual(product_version(upstream), upstream+'-sdlc.1')
         self.assertEqual(product_version(upstream, 2), upstream+'-sdlc.2')
-        sample='9.8.7'
-        self.assertEqual(product_version(sample), sample+'-sdlc.1')
+        self.assertEqual(product_version('9.8.7', 6), '9.8.7-sdlc.6')
         with self.assertRaises(ValueError): product_version('',1)
         with self.assertRaises(ValueError): product_version(upstream,0)
 

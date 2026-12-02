@@ -5,7 +5,7 @@
 安装包不能混用，已有写入需要先核对再恢复。
 
 产品：**SDLC AI SPEC**，插件 ID `sdlc-ai-spec`，作者 Blade。
-版本规则为 `<锁定上游版本>-sdlc.<本地迭代号>`；当前版本以安装包 manifest、`UPSTREAM.json` 和 `BUILD.json` 为准，展示版本与机器 manifest 使用同一字符串。发布历史见根目录 `CHANGELOG.md`。
+版本格式为 `<锁定上游版本>-sdlc.<本地迭代号>`。本地迭代号跨上游版本延续，判断安装版本时请核对完整版本号。当前版本以安装包 manifest、`UPSTREAM.json` 和 `BUILD.json` 为准，展示版本与机器 manifest 使用同一字符串。发布历史见根目录 `CHANGELOG.md`。
 Marketplace：`sdlc-ai-spec`。声明仓库：https://github.com/goedgecloud/sdlc-ai-spec。
 安装时选择可访问且包含目标构建的仓库与准确 ref，并核对提交 SHA 和
 `dist/BUILD.json`。仓库元数据不代表仓库迁移或目标分支已经交付。

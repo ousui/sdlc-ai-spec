@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tomllib
 from source_files import is_local_metadata
-from upstream_watch import resolve_watch_paths
+from upstream_watch import resolve_port_paths, resolve_watch_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 IGNORED = {'.git', '.venv', '__pycache__', '.pytest_cache'}
@@ -129,11 +129,43 @@ def git_clean(root: Path) -> str:
     return run('git', 'rev-parse', 'HEAD', cwd=root)
 
 
+TASKSTOISSUES_EXTENSION_BLOB = '6e587abe75c76bd27c295caad70c2de79527e932'
+
+
+def core_inventory_update(upstream: Path, old: dict, commit: str, changes: list[dict]) -> dict:
+    excluded = old.get('excluded_commands', [])
+    expected = set(old['commands']) | set(excluded)
+    actual = {p.stem for p in (upstream/'templates/commands').glob('*.md')}
+    if actual == expected:
+        return {}
+
+    # The GitHub extension already existed alongside the old core compatibility
+    # command. Its presence alone is not evidence authorizing a core removal.
+    name = 'taskstoissues'
+    extension_path = 'extensions/github/commands/speckit.github.taskstoissues.md'
+    extension = upstream / extension_path
+    if (commit != '0595db95189247d4b8fc913c3a9acb2346d15fd1'
+            or name not in excluded or name in old['commands'] or actual != expected - {name}
+            or not extension.is_file() or extension.resolve() != upstream.resolve() / extension_path):
+        raise ValueError('Core command inventory changed; review scope before preparing: '
+                         + repr(sorted(actual ^ expected)))
+    extension_blob = blob(extension.read_bytes())
+    if extension_blob['git_blob'] != TASKSTOISSUES_EXTENSION_BLOB:
+        raise ValueError('Reviewed GitHub extension command changed: ' + extension_path)
+    retirement = {
+        'core_path': f'templates/commands/{name}.md',
+        'extension_path': extension_path,
+        'observed_commit': commit,
+        'extension_blob': extension_blob,
+    }
+    changes.append({'group': 'excluded_commands', 'path': retirement['core_path'],
+                    'before': name, 'after': None, 'retirement': retirement, 'review_required': True})
+    return {'excluded_commands': [command for command in excluded if command != name],
+            'retired_core_commands': {**old.get('retired_core_commands', {}), name: retirement}}
+
+
 def candidate_lock(upstream: Path, old: dict, commit: str, tag: str) -> tuple[dict, list[dict]]:
-    names = {'LICENSE'}
-    names.update('templates/commands/'+name+'.md' for name in old['commands'])
-    names.update('templates/'+p.name for p in (upstream/'templates').glob('*.md'))
-    names.update('scripts/bash/'+p.name for p in (upstream/'scripts/bash').glob('*.sh'))
+    names = resolve_port_paths(upstream, old['commands'], old['files'])
     selected = {name: blob((upstream/name).read_bytes()) for name in sorted(names)}
     watched = {name: blob((upstream/name).read_bytes())
                for name in resolve_watch_paths(upstream, old.get('watch_files', {}))}
@@ -145,16 +177,12 @@ def candidate_lock(upstream: Path, old: dict, commit: str, tag: str) -> tuple[di
                 changes.append({'group': group, 'path': path,
                     'before': previous.get(path), 'after': new.get(path),
                     'review_required': True})
-    # Discover newly added core commands; do not silently add or silently ignore.
-    upstream_commands = {p.stem for p in (upstream/'templates/commands').glob('*.md')}
-    supported = set(old['commands']) | set(old.get('excluded_commands', []))
-    if upstream_commands != supported:
-        raise ValueError('Core command inventory changed; review scope before preparing: '
-                         + repr(sorted(upstream_commands ^ supported)))
+    inventory = core_inventory_update(upstream, old, commit, changes)
     version = tomllib.loads((upstream/'pyproject.toml').read_text())['project']['version']
     if not isinstance(version, str) or not version:
         raise ValueError('Upstream package version is missing')
-    return dict(old, commit=commit, tag=tag, version=version, files=selected, watch_files=watched), changes
+    return dict(old, commit=commit, tag=tag, version=version, files=selected, watch_files=watched,
+                **inventory), changes
 
 
 _RELEASE_TIME = re.compile(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \+08:00\Z')

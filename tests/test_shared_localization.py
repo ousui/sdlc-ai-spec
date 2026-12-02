@@ -18,6 +18,7 @@ from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 import localize
+import render
 from build import ALL_COMMANDS,COMMANDS,HOSTS,INDEPENDENT_SKILLS,skill_entry,init_body,split,build
 from naming import skill_id,invocation
 from render import render_source
@@ -42,6 +43,40 @@ class SharedLocalizationTests(unittest.TestCase):
         meta,_=render_source((ROOT/'src/upstream/templates/commands/plan.md').read_text(),'plan','claude')
         self.assertIn('argument-hint',meta)
         self.assertIn('disable-model-invocation',meta)
+
+    def test_core_skill_version_follows_each_native_installers_call(self):
+        source = '---\ndescription: A test command\n---\nRun the command.'
+        installers = [('claude/__init__.py', '_build_skill_fm'),
+                      ('base.py', '_render_core_skill_frontmatter')]
+        with tempfile.TemporaryDirectory() as directory:
+            for host_group in ('claude', 'shared'):
+                integrations = Path(directory) / host_group
+                (integrations / 'claude').mkdir(parents=True)
+                for filename, method in installers:
+                    enabled = (filename == 'base.py') == (host_group == 'shared')
+                    keyword = ', version=get_speckit_version()' if enabled else ''
+                    (integrations / filename).write_text(
+                        f'def {method}(self):\n'
+                        f'    return CommandRegistrar.build_skill_frontmatter(self.key{keyword})\n')
+                with patch.object(render, 'NATIVE_INTEGRATIONS', integrations):
+                    for host in HOSTS:
+                        for version in ('1.4.6', 'unknown'):
+                            with self.subTest(host_group=host_group, host=host, version=version):
+                                with patch.dict(render.LOCK, version=version):
+                                    meta, _ = render_source(source, 'plan', host)
+                                expected = {'author': 'github-spec-kit', 'source': 'templates/commands/plan.md'}
+                                if version != 'unknown' and (host == 'claude') == (host_group == 'claude'):
+                                    expected['version'] = version
+                                self.assertEqual(meta['metadata'], expected)
+
+    def test_unrecognized_native_skill_version_source_requires_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            installer = Path(directory) / 'base.py'
+            installer.write_text(
+                'def _render_core_skill_frontmatter(self):\n'
+                '    return CommandRegistrar.build_skill_frontmatter(self.key, version=self.version)\n')
+            with self.assertRaisesRegex(ValueError, 'Unrecognized core Skill version source'):
+                render.passes_core_cli_version(installer, '_render_core_skill_frontmatter')
 
     def test_every_description_and_complete_workflow_is_chinese(self):
         result=localize.check_all()

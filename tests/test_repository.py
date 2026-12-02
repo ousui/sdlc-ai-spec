@@ -93,6 +93,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual((ROOT/'dist/LICENSE').read_bytes(),(ROOT/'src/upstream/LICENSE').read_bytes())
         self.assertEqual((ROOT/'NOTICE').read_bytes(),(ROOT/'dist/NOTICE').read_bytes())
         upstream=json.loads((ROOT/'dist/UPSTREAM.json').read_text())
+        self.assertEqual(upstream['excluded_commands'], lock['excluded_commands'])
         self.assertEqual(upstream['port_version'],m['version'])
         self.assertEqual(upstream['version'],lock['version'])
         self.assertEqual(upstream['port_revision'],revision)

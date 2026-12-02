@@ -1,7 +1,33 @@
 """Finite, reviewed upstream source locations; never infer renames or execute code."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from typing import Iterable
+
+
+SECTION_ENGINE_SOURCE = 'src/specify_cli/markdown_sections.py'
+SECTION_ENGINE_RUNTIME = 'scripts/bash/markdown_sections.py'
+
+
+def resolve_port_paths(upstream: Path, commands: Iterable[str], previous: dict) -> set[str]:
+    """Discover the reviewed Bash profile and its standalone section helper."""
+    paths = {'templates/commands/' + name + '.md' for name in commands}
+    paths.add('LICENSE')
+    paths.update('templates/' + path.name for path in (upstream / 'templates').glob('*.md'))
+    paths.update('scripts/bash/' + path.name for path in (upstream / 'scripts/bash').glob('*.sh'))
+    common = upstream / 'scripts/bash/common.sh'
+    script = common.read_text(encoding='utf-8') if common.is_file() else ''
+    if re.search(r'\bSPECKIT_SECTION_ENGINE\b', script):
+        if 'SPECKIT_SECTION_ENGINE="$section_engine"' not in script:
+            raise ValueError('Bash section engine binding changed; review upstream scope')
+        engine = upstream / SECTION_ENGINE_SOURCE
+        if not engine.is_file() or engine.resolve() != upstream.resolve() / SECTION_ENGINE_SOURCE:
+            raise ValueError('Missing regular Bash section engine source: ' + SECTION_ENGINE_SOURCE)
+        paths.add(SECTION_ENGINE_SOURCE)
+    elif SECTION_ENGINE_SOURCE in previous:
+        raise ValueError('Locked Bash section engine binding disappeared; review upstream scope')
+    return paths
 
 
 # These are source-provenance alternatives, not product/runtime path aliases.
@@ -41,6 +67,24 @@ REVIEWED_DEPENDENCIES = (
     'src/specify_cli/integrations/manifest.py',
 )
 
+# Imports on the core file-writing, constitution and empty-registry init paths.
+# The import sites distinguish the older producers from an incomplete new tree.
+REVIEWED_IMPORT_DEPENDENCIES = (
+    ('src/specify_cli/file_helper.py', 'from specify_cli._file_handles import ',
+     'src/specify_cli/_file_handles.py'),
+    ('src/specify_cli/presets/_manager.py', 'from .._install_ignore import ',
+     'src/specify_cli/_install_ignore.py'),
+    ('src/specify_cli/extensions/__init__.py', 'from ._skill_resources import ',
+     'src/specify_cli/extensions/_skill_resources.py'),
+)
+
+
+def _regular_watch_file(upstream: Path, name: str) -> Path:
+    path = upstream / name
+    if not path.is_file() or path.resolve() != upstream.resolve() / name:
+        raise ValueError('Watched source missing or redirected; review upstream scope: ' + name)
+    return path
+
 
 def resolve_watch_paths(upstream: Path, previous: dict) -> tuple[str, ...]:
     """Keep every prior watch; resolve only the two approved, exclusive moves.
@@ -65,4 +109,14 @@ def resolve_watch_paths(upstream: Path, previous: dict) -> tuple[str, ...]:
         paths.add(present[0])
     if any(group[1] in paths for group in WATCHED_RELOCATIONS):
         paths.update(name for name in REVIEWED_DEPENDENCIES if (upstream / name).is_file())
+        for owner, import_statement, dependency in REVIEWED_IMPORT_DEPENDENCIES:
+            if owner not in paths:
+                continue
+            source = _regular_watch_file(upstream, owner)
+            if (upstream / dependency).is_file() or any(
+                line.lstrip().startswith(import_statement) for line in source.read_text(encoding='utf-8').splitlines()
+            ):
+                paths.add(dependency)
+    for name in paths:
+        _regular_watch_file(upstream, name)
     return tuple(sorted(paths))

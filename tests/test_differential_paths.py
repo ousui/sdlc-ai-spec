@@ -8,10 +8,24 @@ import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
-from differential import normalize_project_paths
+from differential import FIXTURE_DATE, normalize_project_paths, restore_seeded_template
+from localize import LocalizationError, presentation, presentation_source
 
 
 class DifferentialPathTests(unittest.TestCase):
+    def test_seeded_projection_preserves_raw_and_resolved_dates(self):
+        for name in ('plan-template','spec-template'):
+            translated = presentation(name)
+            source = presentation_source(name)
+            self.assertIn('[DATE]', translated)
+            self.assertEqual(restore_seeded_template(name, translated), source)
+            actual = translated.replace('[DATE]', FIXTURE_DATE)
+            self.assertEqual(restore_seeded_template(name, actual), source.replace('[DATE]', FIXTURE_DATE))
+            for invalid in (actual + '\n', translated.replace('[DATE]', '2032-02-28'),
+                            translated.replace('[DATE]', '[DATA]')):
+                with self.assertRaises(LocalizationError):
+                    restore_seeded_template(name, invalid)
+
     def test_logical_and_physical_project_paths_normalize_identically(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)

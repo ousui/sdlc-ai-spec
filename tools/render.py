@@ -7,6 +7,8 @@ agents.py. verify.py independently checks it against installed-CLI outputs.
 from __future__ import annotations
 
 import argparse
+import ast
+from functools import cache
 import json
 import re
 import shutil
@@ -16,6 +18,7 @@ import yaml
 from naming import (skill_id, invocation, identifiers, product_prose, capability_references)
 
 ROOT = Path(__file__).resolve().parents[1]
+NATIVE_INTEGRATIONS = ROOT / 'src/upstream/src/specify_cli/integrations'
 COMMANDS = ('constitution', 'specify', 'clarify', 'plan', 'tasks', 'analyze',
             'checklist', 'implement', 'converge')
 HOSTS = ('codex', 'claude', 'cursor')
@@ -75,6 +78,23 @@ def upstream_paths(text: str) -> str:
     return text.replace('.specify/.specify/', '.specify/').replace('.specify.specify/', '.specify/')
 
 
+@cache
+def passes_core_cli_version(integration: Path, method_name: str) -> bool:
+    """Recognize the reviewed core installer call without importing the upstream CLI."""
+    tree = ast.parse(integration.read_text(encoding='utf-8'))
+    for method in ast.walk(tree):
+        if isinstance(method, ast.FunctionDef) and method.name == method_name:
+            for call in ast.walk(method):
+                if isinstance(call, ast.Call) and ast.unparse(call.func) == 'CommandRegistrar.build_skill_frontmatter':
+                    version = next((kw.value for kw in call.keywords if kw.arg == 'version'), None)
+                    if version is None:
+                        return False
+                    if ast.unparse(version) != 'get_speckit_version()':
+                        raise ValueError(f'Unrecognized core Skill version source in {integration.name}:{method_name}')
+                    return True
+    return False
+
+
 def render_source(raw: str, name: str, host: str) -> tuple[dict, str]:
     """Render original English source independently of specify-cli."""
     fm, body = split(raw)
@@ -97,9 +117,14 @@ def render_source(raw: str, name: str, host: str) -> tuple[dict, str]:
         'metadata': {'author': 'github-spec-kit', 'source': 'templates/commands/' + name + '.md'},
     }
     if host == 'claude':
+        installer = NATIVE_INTEGRATIONS / 'claude/__init__.py', '_build_skill_fm'
         meta.update({'user-invocable': True, 'disable-model-invocation': False})
         if name in HINTS:
             meta['argument-hint'] = HINTS[name]
+    else:
+        installer = NATIVE_INTEGRATIONS / 'base.py', '_render_core_skill_frontmatter'
+    if passes_core_cli_version(*installer) and LOCK['version'] not in ('', 'unknown'):
+        meta['metadata']['version'] = LOCK['version']
     # Upstream's SkillsIntegration adds one newline after rebuilding frontmatter.
     return meta, '\n' + body
 

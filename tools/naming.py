@@ -112,6 +112,7 @@ def audit_package(package: Path) -> None:
         'scripts/bash/common.sh': {
             '    for legacy in ${!SPECIFY_@}; do',
             '            echo "ERROR: Obsolete $legacy; use SDLC_${legacy#SPECIFY_} instead" >&2',
+            '    [ -f "$section_engine" ] || section_engine="$(dirname "${BASH_SOURCE[0]}")/../../upstream/src/specify_cli/markdown_sections.py"',
         },
         'README.md': {
             'Based on Spec Kit by GitHub, Inc. (MIT), an independent source port. See LICENSE, NOTICE, UPSTREAM.json and BUILD.json.',

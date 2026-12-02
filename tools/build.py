@@ -278,7 +278,7 @@ def build(destination: Path) -> None:
             'repository': LOCK['repository'], 'tag': LOCK['tag'], 'version': LOCK['version'], 'commit': UPSTREAM_SHA,
             'port_repository': REPOSITORY, 'port_version': VERSION, 'port_revision': PORT_REVISION, 'port_author': AUTHOR['name'],
             'profile': {'script': 'sh', 'events': False, 'extensions': [], 'presets': []},
-            'included_commands': list(COMMANDS), 'excluded_commands': ['taskstoissues'],
+            'included_commands': list(COMMANDS), 'excluded_commands': LOCK['excluded_commands'],
             'local_commands': list(LOCAL_COMMANDS), 'independent_skills': list(INDEPENDENT_SKILLS),
             'init_implemented': True, 'native_host_verified': False,
             'layout': 'unified-public-skills', 'locale': 'zh-CN',

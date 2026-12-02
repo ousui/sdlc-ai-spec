@@ -13,7 +13,30 @@ import tempfile
 from pathlib import Path
 from build import ROOT, HOSTS
 from naming_check import reverse_names
-from localize import restore_template
+from localize import LocalizationError, presentation, presentation_source, restore_template
+
+
+FIXTURE_DATE = '2032-02-29'
+
+
+def install_fixture_date(bin_dir: Path) -> None:
+    """Give both Bash implementations the same local date, including across midnight."""
+    date = bin_dir / 'date'
+    date.write_text('#!/bin/sh\n'
+                    'if [ "$#" -eq 1 ] && [ "$1" = "+%Y-%m-%d" ]; then\n'
+                    f'    echo {FIXTURE_DATE}\n'
+                    'else\n    command -p date "$@"\nfi\n')
+    date.chmod(0o755)
+
+
+def restore_seeded_template(name: str, actual: str) -> str:
+    """Project an exact reviewed document and preserve its observable date state."""
+    template = presentation(name)
+    if actual == template:
+        return presentation_source(name)
+    if actual == template.replace('[DATE]', FIXTURE_DATE):
+        return presentation_source(name).replace('[DATE]', FIXTURE_DATE)
+    raise LocalizationError('Generated document differs from reviewed template: ' + name)
 
 
 def normalize_project_paths(text: str, project: Path) -> str:
@@ -49,6 +72,9 @@ def compare(baselines: Path) -> list[dict]:
         ('missing-plan','check-prerequisites.sh',('--json',)),
         ('template','resolve-template.sh',('checklist-template','--json')),
         ('dry-run','create-new-feature.sh',('--json','--dry-run','--short-name','next','Next feature')),
+        ('option-description','create-new-feature.sh',('--json','--dry-run','--short-name','next','-n')),
+        ('create-spec','create-new-feature.sh',('--json','--number','2','--short-name','next','Next feature')),
+        ('spec-override','resolve-template.sh',('spec-template','--json')),
         ('explicit-plan','setup-plan.sh',('--json',)),
         ('explicit-plan-no-persist','setup-plan.sh',('--json',)),
         ('dot-paths','check-prerequisites.sh',('--json','--paths-only')),
@@ -73,6 +99,9 @@ def compare(baselines: Path) -> list[dict]:
     ]
     with tempfile.TemporaryDirectory(prefix='sdlc differential ') as temp:
         root=Path(temp)
+        bin_dir = root / 'bin'
+        bin_dir.mkdir()
+        install_fixture_date(bin_dir)
         for host in HOSTS:
             baseline=baselines/('cursor-agent' if host=='cursor' else host)
             package=ROOT/'dist'
@@ -115,8 +144,13 @@ def compare(baselines: Path) -> list[dict]:
                         (feature/'plan.md').write_text('Synthetic plan\n')
                     if case=='required':
                         (feature/'tasks.md').write_text('- [ ] T001 Synthetic task\n')
+                    if case == 'spec-override':
+                        overrides = state / 'templates/overrides'
+                        overrides.mkdir(parents=True, exist_ok=True)
+                        (overrides / 'spec-template.md').write_text('Synthetic spec\n[DATE] [DATA]\n\n')
                     env={k:v for k,v in os.environ.items() if not k.startswith(('SPECIFY_','SDLC_','PYTHON'))}
                     env.update(SDLC_HOST=host,PYTHONDONTWRITEBYTECODE='1')
+                    env['PATH'] = str(bin_dir) + os.pathsep + env['PATH']
                     prefix = 'SDLC_' if ported else 'SPECIFY_'
                     if case.startswith(('explicit-', 'dot-', 'store-', 'alias-')):
                         env[prefix + 'FEATURE_DIRECTORY'] = relative + '-missing' if case == 'explicit-missing-feature' else relative
@@ -144,8 +178,14 @@ def compare(baselines: Path) -> list[dict]:
                             # Alias cases start with an existing synthetic plan;
                             # only newly copied templates need localization reversal.
                             if ported and script == 'setup-plan.sh' and p.name == 'plan.md' and not case.startswith('alias-'):
-                                text=restore_template('plan-template',text)
+                                text=restore_seeded_template('plan-template',text)
                             files[p.name]=normalize(text)
+                    if case == 'create-spec':
+                        generated = feature.parent / '002-next/spec.md'
+                        text = generated.read_text()
+                        if ported:
+                            text = restore_seeded_template('spec-template', text)
+                        files['002-next/spec.md'] = normalize(text)
                     stdout=result.stdout
                     if ported and result.returncode == 0 and case in ('tasks','template'):
                         payload=json.loads(stdout)

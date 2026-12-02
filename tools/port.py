@@ -13,6 +13,7 @@ from build import ROOT,COMMANDS,UPSTREAM_SHA
 import shutil
 import tempfile
 from naming import script_projection, template_references, invocation_adapter
+from upstream_watch import SECTION_ENGINE_SOURCE, SECTION_ENGINE_RUNTIME, resolve_port_paths
 
 
 def replace_once(text: str, old: str, new: str, count: int = 1) -> str:
@@ -33,6 +34,11 @@ def function(text: str, name: str, replacement: str) -> str:
 def port_script(name: str,text: str) -> str:
     text=text.replace('.specify','.sdlc')
     if name=='common.sh':
+        if 'SPECKIT_SECTION_ENGINE' in text:
+            # The standalone helper stays next to common.sh. Source checkouts
+            # keep the reviewed upstream fallback under src/upstream instead.
+            text = replace_once(text, '/../../src/specify_cli/markdown_sections.py"',
+                                '/../../upstream/src/specify_cli/markdown_sections.py"')
         text=function(text,'get_repo_root',(ROOT/'src/adapters/path-functions.sh').read_text())
         text=function(text,'get_invoke_separator','')
         text=function(text,'format_speckit_command',invocation_adapter())
@@ -103,10 +109,7 @@ def materialize(upstream: Path) -> dict:
     upstream = upstream.resolve()
     lock = json.loads((ROOT/'upstream.lock.json').read_text())
     selected = set(lock['files'])
-    discovered = {'templates/commands/'+name+'.md' for name in COMMANDS}
-    discovered.update('templates/'+f.name for f in (upstream/'templates').glob('*.md'))
-    discovered.update('scripts/bash/'+f.name for f in (upstream/'scripts/bash').glob('*.sh'))
-    discovered.add('LICENSE')
+    discovered = resolve_port_paths(upstream, COMMANDS, lock['files'])
     if selected != discovered:
         raise ValueError('Upstream source inventory changed; prepare an upgrade candidate')
     inputs = {}
@@ -122,6 +125,8 @@ def materialize(upstream: Path) -> dict:
         previous_scripts = list((staging/'upstream/scripts/bash').glob('*.sh'))
         for prior in previous_scripts:
             (staging/'scripts/bash'/prior.name).unlink(missing_ok=True)
+        if (staging / 'upstream' / SECTION_ENGINE_SOURCE).is_file():
+            (staging / SECTION_ENGINE_RUNTIME).unlink(missing_ok=True)
         for path in ('upstream', 'commands', 'templates'):
             if (staging/path).exists(): shutil.rmtree(staging/path)
         # Drop removed imported scripts, but keep local helpers. Source inventory
@@ -137,6 +142,9 @@ def materialize(upstream: Path) -> dict:
             if source.endswith('.sh'): target.chmod(0o755)
         for source in sorted(selected):
             if source.startswith('templates/commands/'):
+                continue
+            if source == SECTION_ENGINE_SOURCE:
+                (staging / SECTION_ENGINE_RUNTIME).write_bytes(inputs[source])
                 continue
             text = inputs[source].decode('utf-8')
             if source.startswith('scripts/bash/'):

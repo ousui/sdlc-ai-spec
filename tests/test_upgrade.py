@@ -43,12 +43,16 @@ class UpgradeTests(unittest.TestCase):
         with self.assertRaises(ValueError):replace_once('changed','old','new')
         with self.assertRaises(ValueError):function('x() {\n}\n','missing','replacement')
 
+    def _copy_locked_upstream(self, target: Path, lock: dict):
+        shutil.copytree(ROOT / 'src/upstream', target)
+        for name in lock['excluded_commands']:
+            (target / 'templates/commands' / f'{name}.md').write_text('Excluded from runtime\n')
+
     def test_watch_files_trigger_explicit_review(self):
-        original=ROOT/'src/upstream'
         lock=json.loads((ROOT/'upstream.lock.json').read_text())
         with tempfile.TemporaryDirectory() as temp:
-            copy=Path(temp)/'upstream';shutil.copytree(original,copy)
-            (copy/'templates/commands/taskstoissues.md').write_text('not in supported runtime')
+            copy=Path(temp)/'upstream'
+            self._copy_locked_upstream(copy, lock)
             path=next(iter(lock['watch_files']))
             with (copy/path).open('a') as f:f.write('\n# new generator logic\n')
             new,changes=candidate_lock(copy,lock,'1'*40,'candidate')
@@ -59,8 +63,8 @@ class UpgradeTests(unittest.TestCase):
     def test_package_version_is_not_inferred_from_ref(self):
         lock=json.loads((ROOT/'upstream.lock.json').read_text())
         with tempfile.TemporaryDirectory() as temp:
-            copy=Path(temp)/'upstream';shutil.copytree(ROOT/'src/upstream',copy)
-            (copy/'templates/commands/taskstoissues.md').write_text('excluded')
+            copy=Path(temp)/'upstream'
+            self._copy_locked_upstream(copy, lock)
             new,changes=candidate_lock(copy,lock,'1'*40,'1'*40)
             self.assertEqual(new['version'], lock['version'])
             self.assertEqual(new['tag'], '1'*40)
@@ -118,10 +122,7 @@ class UpgradeTests(unittest.TestCase):
         source_digest_before = source_digest(source)
 
         upstream = Path(temp) / 'upstream'
-        shutil.copytree(ROOT / 'src/upstream', upstream)
-        excluded = upstream / 'templates/commands/taskstoissues.md'
-        if not excluded.exists():
-            excluded.write_text('excluded from supported runtime\n', encoding='utf-8')
+        self._copy_locked_upstream(upstream, locked)
         if bump_version is not None:
             text = (upstream / 'pyproject.toml').read_text(encoding='utf-8')
             text = re.sub(r'(?m)^version = "[^"]+"', f'version = "{bump_version}"', text, count=1)
@@ -315,7 +316,8 @@ class UpgradeTests(unittest.TestCase):
     def test_unknown_core_command_requires_scope_review(self):
         lock=json.loads((ROOT/'upstream.lock.json').read_text())
         with tempfile.TemporaryDirectory() as temp:
-            copy=Path(temp)/'upstream';shutil.copytree(ROOT/'src/upstream',copy)
+            copy=Path(temp)/'upstream'
+            self._copy_locked_upstream(copy, lock)
             (copy/'templates/commands/unknown.md').write_text('new capability')
             with self.assertRaisesRegex(ValueError,'inventory changed'):
                 candidate_lock(copy,lock,'1'*40,'candidate')

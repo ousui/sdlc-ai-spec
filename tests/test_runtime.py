@@ -9,12 +9,15 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 HOSTS=('codex','claude','cursor')
+sys.path.insert(0,str(ROOT/'tools'))
+from differential import install_fixture_date
 
 
 def canonical(path) -> str:
@@ -38,6 +41,7 @@ class RuntimeTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory(prefix='sdlc fixture 中文 ')
         self.base=Path(self.tmp.name)
         self.trap=self.base/'bin';self.trap.mkdir()
+        install_fixture_date(self.trap)
         trap=self.trap/'specify'
         trap.write_text('#!/bin/sh\nprintf called >> "$SDLC_TRAP_FILE"\nexit 97\n')
         trap.chmod(0o755)
@@ -93,6 +97,21 @@ class RuntimeTests(unittest.TestCase):
         else:self.assertNotEqual(result.returncode,0,(script,args,result.stdout,result.stderr))
         return result
 
+    def upstream_seed_bytes(self, template, script, *args):
+        # Run the locked, unmodified script with the same reviewed template input.
+        # This observes the release's own handling of [DATE] and trailing newlines.
+        project = self.base / f'oracle-{self.sequence}'
+        templates = project / '.specify/templates'
+        templates.mkdir(parents=True)
+        shutil.copy(self.package/'templates'/template, templates/template)
+        feature = project/'specs/001-sample'
+        result = subprocess.run(['bash', str(ROOT/'src/upstream/scripts/bash'/script), *args],
+                                cwd=project, env=dict(self.env, SPECIFY_INIT_DIR=str(project),
+                                                      SPECIFY_FEATURE_DIRECTORY=str(feature)),
+                                text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return (feature/template.replace('-template', '')).read_bytes()
+
     def test_core_templates_exact_and_no_feature_required(self):
         for host in self.hosts():
             with self.subTest(host=host):
@@ -109,7 +128,8 @@ class RuntimeTests(unittest.TestCase):
                 result=json.loads(self.run_script(p,'setup-plan.sh','--json').stdout)
                 self.assertEqual(canonical(result['FEATURE_DIR']), canonical(f))
                 self.assertEqual(canonical(result['FEATURE_SPEC']), canonical(f/'spec.md'))
-                self.assertEqual((f/'plan.md').read_text(),(self.package/'templates/plan-template.md').read_text())
+                expected = self.upstream_seed_bytes('plan-template.md', 'setup-plan.sh', '--json')
+                self.assertEqual((f/'plan.md').read_bytes(), expected)
                 (f/'plan.md').write_text('Human edits survive\n\n')
                 self.run_script(p,'setup-plan.sh','--json')
                 self.assertEqual((f/'plan.md').read_text(),'Human edits survive\n\n')
@@ -261,7 +281,10 @@ class RuntimeTests(unittest.TestCase):
                 r=self.run_script(p,'create-new-feature.sh','--json','--short-name','sample','Example feature')
                 created=Path(json.loads(r.stdout)['SPEC_FILE'])
                 self.assertEqual(canonical(created), canonical(p/'.sdlc/specs/001-sample/spec.md'))
-                self.assertEqual(created.read_text(),(self.package/'templates/spec-template.md').read_text())
+                expected = self.upstream_seed_bytes('spec-template.md', 'create-new-feature.sh',
+                                                    '--json', '--number', '1', '--short-name', 'sample',
+                                                    'Example feature')
+                self.assertEqual(created.read_bytes(), expected)
                 created.write_text('Human spec\n')
                 self.run_script(p,'create-new-feature.sh','--json','--allow-existing-branch','--number','1','--short-name','sample','Example feature')
                 self.assertEqual(created.read_text(),'Human spec\n')

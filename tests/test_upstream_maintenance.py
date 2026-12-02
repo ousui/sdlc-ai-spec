@@ -86,6 +86,62 @@ class UpstreamMaintenanceTests(unittest.TestCase):
                 self.assertEqual(updated, lock)
                 self.assertEqual(changes, [])
 
+    def test_retired_core_command_stays_out_of_runtime_and_keeps_first_evidence(self):
+        target = '0595db95189247d4b8fc913c3a9acb2346d15fd1'
+        core_path = 'templates/commands/taskstoissues.md'
+        extension_path = 'extensions/github/commands/speckit.github.taskstoissues.md'
+        with tempfile.TemporaryDirectory() as temp:
+            upstream, lock = self.fixture(Path(temp))
+            core = upstream / core_path
+            extension = upstream / extension_path
+            extension.parent.mkdir(parents=True)
+            extension.write_bytes(b'GitHub extension command\n')
+            # Both files already existed before the core compatibility shim was removed.
+            self.assertEqual(candidate_lock(upstream, lock, lock['commit'], lock['tag']), (lock, []))
+            core.unlink()
+            with self.assertRaisesRegex(ValueError, 'Core command inventory changed'):
+                candidate_lock(upstream, lock, lock['commit'], lock['tag'])
+
+            accepted_blob = blob(extension.read_bytes())
+            with patch('upgrade.TASKSTOISSUES_EXTENSION_BLOB', accepted_blob['git_blob']):
+                updated, changes = candidate_lock(upstream, lock, target, 'reviewed-target')
+                extension.write_bytes(b'Replacement command at the reviewed path\n')
+                with self.assertRaisesRegex(ValueError, 'Reviewed GitHub extension command changed'):
+                    candidate_lock(upstream, lock, target, 'reviewed-target')
+            observed = updated['retired_core_commands']['taskstoissues']
+            self.assertEqual(observed, {'core_path': core_path, 'extension_path': extension_path,
+                                       'observed_commit': target, 'extension_blob': accepted_blob})
+            self.assertEqual(updated['excluded_commands'], [])
+            self.assertEqual(updated['commands'], lock['commands'])
+            self.assertNotIn(extension_path, updated['files'] | updated['watch_files'])
+            self.assertEqual(changes, [{'group': 'excluded_commands', 'path': core_path, 'before': 'taskstoissues',
+                                        'after': None, 'retirement': observed, 'review_required': True}])
+            extension.unlink()
+            with self.assertRaisesRegex(ValueError, 'Core command inventory changed'):
+                candidate_lock(upstream, lock, target, 'reviewed-target')
+            newer, changes = candidate_lock(upstream, updated, '2' * 40, 'next')
+            self.assertEqual(newer['retired_core_commands'], updated['retired_core_commands'])
+            self.assertEqual(changes, [])
+            core.write_text('Unexpected core reintroduction\n')
+            with self.assertRaisesRegex(ValueError, 'Core command inventory changed'):
+                candidate_lock(upstream, updated, '2' * 40, 'next')
+
+    def test_reviewed_retirement_rejects_other_inventory_changes_or_symlinked_extension(self):
+        with tempfile.TemporaryDirectory() as temp:
+            upstream, lock = self.fixture(Path(temp))
+            target = '0595db95189247d4b8fc913c3a9acb2346d15fd1'
+            (upstream / 'templates/commands/taskstoissues.md').unlink()
+            extension = upstream / 'extensions/github/commands/speckit.github.taskstoissues.md'
+            extension.parent.mkdir(parents=True)
+            extension.symlink_to(upstream / 'LICENSE')
+            with self.assertRaisesRegex(ValueError, 'Core command inventory changed'):
+                candidate_lock(upstream, lock, target, 'reviewed-target')
+            extension.unlink()
+            extension.write_text('GitHub extension command\n')
+            (upstream / 'templates/commands/new.md').write_text('Another core command\n')
+            with self.assertRaisesRegex(ValueError, 'Core command inventory changed'):
+                candidate_lock(upstream, lock, target, 'reviewed-target')
+
     def test_profiles_ignore_active_upstream_and_lock(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -204,6 +260,42 @@ class UpstreamMaintenanceTests(unittest.TestCase):
             updated, changes = candidate_lock(upstream, lock, lock['commit'], lock['tag'])
             self.assertEqual(updated, lock)
             self.assertEqual(changes, [])
+
+    def test_new_core_imports_require_regular_watched_files_and_replay(self):
+        imports = (
+            ('file_helper.py', 'from specify_cli._file_handles import rename_noreplace', '_file_handles.py'),
+            ('presets/_manager.py', 'from .._install_ignore import load_install_ignore', '_install_ignore.py'),
+            ('extensions/__init__.py', 'from ._skill_resources import skill_roots', 'extensions/_skill_resources.py'),
+        )
+        for owner, statement, dependency in imports:
+            with self.subTest(dependency=dependency), tempfile.TemporaryDirectory() as temp:
+                upstream, lock = self.fixture(Path(temp), 'reorganized')
+                package = upstream / 'src/specify_cli'
+                with (package / owner).open('a', encoding='utf-8') as out:
+                    out.write(statement + '\n')
+                path = package / dependency
+                relative = path.relative_to(upstream).as_posix()
+                unknown = path.with_suffix('.moved')
+                unknown.write_text('# unreviewed alternative\n')
+                for redirected in (False, True):
+                    if redirected:
+                        path.symlink_to(unknown)
+                    with self.assertRaisesRegex(ValueError, 'Watched source missing or redirected'):
+                        candidate_lock(upstream, lock, '1' * 40, 'target')
+                path.unlink()
+                path.write_text('# reviewed producer dependency\n')
+                updated, changes = candidate_lock(upstream, lock, '1' * 40, 'target')
+                added = next(item for item in changes if item['path'] == relative)
+                self.assertEqual(added, {'group': 'watch_files', 'path': relative, 'before': None,
+                                         'after': blob(path.read_bytes()), 'review_required': True})
+                self.assertNotIn(relative, updated['files'])
+                self.assertEqual(candidate_lock(upstream, updated, '1' * 40, 'target'), (updated, []))
+                path.write_text('# reviewed producer dependency changed\n')
+                _, changes = candidate_lock(upstream, updated, '2' * 40, 'next')
+                self.assertEqual([item['path'] for item in changes], [relative])
+                path.unlink()
+                with self.assertRaisesRegex(ValueError, 'Watched source missing'):
+                    candidate_lock(upstream, updated, '2' * 40, 'next')
 
 
     def core_fixture(self, root: Path):

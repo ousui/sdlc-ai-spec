@@ -178,6 +178,12 @@ def verify(upstream:Path,baselines:Path,evidence:Path)->dict:
                 text=f.read_text()
                 if re.search(r'(?m)^\s*(?:from\s+specify_cli\b|import\s+specify_cli\b|(?:exec\s+)?specify\s)',text):
                     raise AssertionError('CLI runtime dependency '+str(f))
+        engine = Path('scripts/bash/markdown_sections.py')
+        engine_source = 'src/specify_cli/markdown_sections.py'
+        for path in (base / '.specify' / engine, package / engine):
+            require_equal(path.is_file(), engine_source in lock['files'], 'Section engine inventory ' + str(path))
+            if engine_source in lock['files']:
+                require_equal(digest(path), digest(upstream / engine_source), 'Section engine bytes ' + str(path))
         passed('runtime_dependency_and_inventory',host)
     check_all()
     passed('localization_freshness_and_protected_spans','nine complete Chinese workflows')

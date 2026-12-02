@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / 'dist'
 sys.path.insert(0, str(ROOT/'tools'))
 import localize
+from render import split
 
 
 class StatusReviewTests(unittest.TestCase):
@@ -101,9 +102,24 @@ class TemplatePathReviewTests(unittest.TestCase):
             selected=Path(r.stdout.rstrip('\n'))
             self.assertEqual(selected,template)
             self.assertEqual(selected.read_bytes(),template.read_bytes())
-            workflow=localize.localized_workflow('specify',host)
-            self.assertIn('resolve-template-path.sh" spec-template',workflow)
         self.assertEqual(before,fixtures.snapshot(self.project))
+
+    def test_spec_uses_the_locked_workflows_template_contract(self):
+        raw=(ROOT/'src/upstream/templates/commands/specify.md').read_text()
+        frontmatter, body=split(raw)
+        for host in ('codex','claude','cursor'):
+            with self.subTest(host=host):
+                workflow=localize.localized_workflow('specify',host)
+                if 'scripts' in frontmatter:
+                    self.assertEqual(frontmatter['scripts']['sh'], 'scripts/bash/resolve-template.sh spec-template --json')
+                    self.assertIn('Write `TEMPLATE_CONTENT` to `SPECIFY_FEATURE_DIRECTORY/spec.md`',body)
+                    self.assertIn('resolve-template.sh" spec-template --json',workflow)
+                    self.assertEqual(workflow.count('`TEMPLATE_CONTENT`'),body.count('`TEMPLATE_CONTENT`'))
+                    self.assertNotIn('resolve-template-path.sh" spec-template',workflow)
+                else:
+                    self.assertIn('`specify preset resolve spec-template`',body)
+                    self.assertIn('resolve-template-path.sh" spec-template',workflow)
+                    self.assertNotIn('TEMPLATE_CONTENT',workflow)
 
     def test_rev007_default_path_is_actual_localized_template(self):
         r=self.resolve();self.assertEqual(r.returncode,0,r.stderr)
@@ -115,11 +131,25 @@ class TemplatePathReviewTests(unittest.TestCase):
         self.assertEqual(r.returncode,0,r.stderr)
         self.assertEqual(json.loads(r.stdout)['TEMPLATE_CONTENT'],(PACKAGE/'templates/spec-template.md').read_text())
 
+    def test_spec_content_preserves_override_bytes_including_trailing_newlines(self):
+        content = 'First\n[DATE] $ARGUMENTS\n\n'
+        (self.project/'.sdlc/templates/overrides/spec-template.md').write_text(content)
+        before = fixtures.snapshot(self.project)
+        for host in ('codex','claude','cursor'):
+            with self.subTest(host=host):
+                self.env['SDLC_HOST'] = host
+                result = self.resolve('spec-template','resolve-template.sh','--json')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout),
+                                 {'TEMPLATE_NAME':'spec-template', 'TEMPLATE_CONTENT':content})
+                self.assertEqual(fixtures.snapshot(self.project), before)
+
     def test_unknown_or_missing_template_does_not_fall_back(self):
         for name in ('absent-template','../spec-template','--force'):
             with self.subTest(name=name):
-                r=self.resolve(name);self.assertNotEqual(r.returncode,0)
-                self.assertEqual(r.stdout,'')
+                for script in ('resolve-template-path.sh','resolve-template.sh'):
+                    r=self.resolve(name,script);self.assertNotEqual(r.returncode,0)
+                    self.assertEqual(r.stdout,'')
 
 
 class PresentationReviewTests(unittest.TestCase):

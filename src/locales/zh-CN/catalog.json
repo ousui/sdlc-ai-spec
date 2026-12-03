@@ -22,10 +22,10 @@
     },
     "specify": {
       "source_path": "src/upstream/templates/commands/specify.md",
-      "source_sha256": "ac88105eb167b9fadce2b704a109ce51642f7f65d0d07ed648b4259be051fa21",
-      "translation_sha256": "e2edf7f26bea9482229753989fd58b4cb2c5a6f3c02c9b67d11e5371c8a18c81",
+      "source_sha256": "d4521a8e2d773c510bccebe9dd53cb13d444b723e6556d96bfd71b2a5d283d87",
+      "translation_sha256": "a08ac6997b89f0a8ebcc45371b5c1a2c291672960d292acee5fb6b877e930c48",
       "status": "reviewed",
-      "reviewer": "sdlc-maintain-upgrade AI review",
+      "reviewer": "sdlc-maintain-upgrade Codex AI semantic review (compat_review)",
       "metadata": {
         "description": {
           "source": "Create or update the feature specification from a natural language feature description.",
@@ -73,10 +73,10 @@
     },
     "tasks": {
       "source_path": "src/upstream/templates/commands/tasks.md",
-      "source_sha256": "a64431d5f688ebc9310dcccfef55fb10d850b78bac82276fa8c5a895cde0c20a",
-      "translation_sha256": "8e40bda95df1ba1b0a877533d60902302b1b08ecdd064d939b5c83b0816dc4a1",
+      "source_sha256": "321e55d1a36362a07ecdbf6279517ac7ef142ab83ecee8f9baa9f68c60d6edf8",
+      "translation_sha256": "cf908562279448727424a486eb45c77599fc92e8c20e1b74d18cd8045afbff5f",
       "status": "reviewed",
-      "reviewer": "sdlc-maintain-upgrade AI review",
+      "reviewer": "sdlc-maintain-upgrade Codex AI semantic review (compat_review)",
       "metadata": {
         "description": {
           "source": "Generate an actionable, dependency-ordered tasks.md for the feature based on available design artifacts.",
@@ -90,10 +90,10 @@
     },
     "analyze": {
       "source_path": "src/upstream/templates/commands/analyze.md",
-      "source_sha256": "434b0317c42d033ebb9ddd5795837c740339d587770b78b14d723512e9147ca3",
-      "translation_sha256": "db05e99aabb63134ae5eb0be6598a191a08c71f0349f1d305e7a5216a6a313dc",
+      "source_sha256": "9b08dbddf001291ba00fb7c2174ec75b42bdeb95a1b284fb26b188664b6db3bd",
+      "translation_sha256": "50d6f61d849f94349c32ae562ed3c91e60384feacdda757918157f2694e46f3a",
       "status": "reviewed",
-      "reviewer": "sdlc-maintain-upgrade AI review",
+      "reviewer": "sdlc-maintain-upgrade Codex AI semantic review (compat_review)",
       "metadata": {
         "description": {
           "source": "Perform a non-destructive cross-artifact consistency and quality analysis across spec.md, plan.md, and tasks.md after task generation.",

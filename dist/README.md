@@ -1,4 +1,4 @@
-# SDLC AI SPEC v1.2.1-sdlc.4
+# SDLC AI SPEC v1.4.6-sdlc.6
 
 作者：Blade
 

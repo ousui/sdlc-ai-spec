@@ -74,7 +74,7 @@ $ARGUMENTS
    除非用户明确提供 `SDLC_FEATURE_DIRECTORY`，否则规格位于默认 `.sdlc/specs/` 目录下。
 
    **`SDLC_FEATURE_DIRECTORY` 解析顺序**：
-   1. 用户通过环境变量、参数或配置明确提供 `SDLC_FEATURE_DIRECTORY` 时，原样使用。
+   1. 用户明确提供 `SDLC_FEATURE_DIRECTORY` 时（例如通过环境变量、参数或配置），原样使用。
    2. 否则在 `.sdlc/specs/` 下自动生成：
       - 读取 `.sdlc/init-options.json` 中的 `feature_numbering`（优先），或 `branch_numbering`（已弃用，仅供迁移，未来版本将移除）。
       - 为 `"timestamp"` 时：前缀是 `YYYYMMDD-HHMMSS`，使用当前时间戳。
@@ -84,9 +84,9 @@ $ARGUMENTS
       - 使用了 `branch_numbering` 且没有 `feature_numbering` 时，输出一行警告：“⚠️ init-options.json 中的 `branch_numbering` 已弃用，请重命名为 `feature_numbering`。”
 
    **创建目录和规格文件**：
+   - 从仓库根目录运行 `SDLC_HOST={{SDLC:HOST}} SDLC_INIT_DIR="${SDLC_PROJECT_ROOT:?}" bash "${SDLC_PLUGIN_ROOT:?}/scripts/bash/resolve-template.sh" spec-template --json`，解析返回的 `TEMPLATE_CONTENT`，作为当前生效的 `spec-template`。共享解析器在核心模板上合成项目覆盖、预设层和扩展层，支持 `append`、`prepend` 和 `wrap` 等策略。解析失败时，停止并报告解析错误，不得只取参与合成的一层模板继续。
    - `mkdir -p SDLC_FEATURE_DIRECTORY`
-   - 通过 SDLC AI SPEC 预设／模板解析栈解析当前生效的 `spec-template`，等价于 `SDLC_HOST={{SDLC:HOST}} SDLC_INIT_DIR="${SDLC_PROJECT_ROOT:?}" bash "${SDLC_PLUGIN_ROOT:?}/scripts/bash/resolve-template-path.sh" spec-template`。
-   - 将解析出的 `spec-template` 文件复制到 `SDLC_FEATURE_DIRECTORY/spec.md`，作为起点。
+   - 将 `TEMPLATE_CONTENT` 写入 `SDLC_FEATURE_DIRECTORY/spec.md`，作为起点。不得改为从磁盘复制模板文件。预设参与合成 `spec-template` 时，任何单个文件都不包含完整模板。
    - 把 `SPEC_FILE` 设置为 `SDLC_FEATURE_DIRECTORY/spec.md`。
    - 将解析后的路径持久化到 `.sdlc/feature.json`：
      ```json
@@ -102,7 +102,7 @@ $ARGUMENTS
    - 规格目录名称与 Git 分支名称互相独立；可以相同，但由用户选择。
    - 规格目录和文件始终由本命令创建，绝不由钩子创建。
 
-4. 加载解析出的生效 `spec-template` 文件，了解必需章节。
+4. 使用 `TEMPLATE_CONTENT` 了解必需章节。
 
 5. **如果存在**：加载 `.sdlc/memory/constitution.md`，获取项目原则和治理约束。
 
@@ -272,7 +272,7 @@ $ARGUMENTS
 - 聚焦用户需要**什么**以及**为什么**。
 - 避免描述如何实现，不写技术栈、API 或代码结构。
 - 面向业务相关者，而非开发者撰写。
-- 不要在规格内嵌入任何核对清单；清单由独立命令处理。
+- 不要在规格正文中嵌入核对清单。此类清单由独立命令处理。
 
 ### 章节要求
 
@@ -316,9 +316,9 @@ $ARGUMENTS
 
 **良好示例：**
 
-- 用户能在 3 分钟内完成结账。
+- 用户完成结账用时少于 3 分钟。
 - 系统支持 10,000 名并发用户。
-- 95% 的搜索在 1 秒内返回结果。
+- 95% 的搜索返回结果用时少于 1 秒。
 - 任务完成率提高 40%。
 
 **不佳示例，过于关注实现：**
@@ -330,6 +330,6 @@ $ARGUMENTS
 
 ## 完成条件
 
-- [ ] 规格已写入 `SPEC_FILE`，并通过质量清单验证。
+- [ ] 规格已写入 `SPEC_FILE`，并已按质量清单逐项核验。
 - [ ] 已按上文“必需的执行后钩子”规则分派或跳过扩展钩子。
 - [ ] 已向用户报告功能目录、规格文件路径及清单结果。

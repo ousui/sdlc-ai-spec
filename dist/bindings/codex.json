@@ -14,7 +14,7 @@
     "@@SDLC_BIND_0007@@": "odex",
     "@@SDLC_BIND_0088@@": "$",
     "@@SDLC_BIND_0116@@": "$",
-    "@@SDLC_BIND_0154@@": "odex",
+    "@@SDLC_BIND_0153@@": "odex",
     "@@SDLC_BIND_0164@@": "$sdlc-200-plan`、`$",
     "@@SDLC_BIND_0167@@": "$",
     "@@SDLC_BIND_0237@@": "$sdlc-110-clar` 或 `$",
@@ -47,7 +47,7 @@
     "@@SDLC_BIND_0007@@": "odex",
     "@@SDLC_BIND_0088@@": "$",
     "@@SDLC_BIND_0116@@": "odex",
-    "@@SDLC_BIND_0160@@": "$"
+    "@@SDLC_BIND_0161@@": "$"
   },
   "sdlc-310-xchk": {
     "@@SDLC_BIND_0004@@": "odex",
@@ -57,9 +57,9 @@
     "@@SDLC_BIND_0116@@": "$",
     "@@SDLC_BIND_0122@@": "$",
     "@@SDLC_BIND_0128@@": "odex",
-    "@@SDLC_BIND_0258@@": "$",
-    "@@SDLC_BIND_0260@@": "$sdlc-100-spec 细化规格”“运行 $",
-    "@@SDLC_BIND_0276@@": "$"
+    "@@SDLC_BIND_0278@@": "$",
+    "@@SDLC_BIND_0280@@": "$sdlc-100-spec 细化规格”“运行 $",
+    "@@SDLC_BIND_0296@@": "$"
   },
   "sdlc-210-huma": {
     "@@SDLC_BIND_0004@@": "odex",

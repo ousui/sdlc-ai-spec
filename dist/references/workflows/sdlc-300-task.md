@@ -114,7 +114,7 @@ $ARGUMENTS
 
 ## 执行概要
 
-1. **准备**：从仓库根目录运行 `SDLC_HOST=c@@SDLC_BIND_0116@@ SDLC_INIT_DIR="${SDLC_PROJECT_ROOT:?}" bash "${SDLC_PLUGIN_ROOT:?}/scripts/bash/setup-tasks.sh" --json`，解析 FEATURE_DIR、TASKS_TEMPLATE_CONTENT、TASKS_TEMPLATE 及 AVAILABLE_DOCS 列表。提供了 `FEATURE_DIR` 和 `TASKS_TEMPLATE` 时，它们必须为绝对路径。`AVAILABLE_DOCS` 是 `FEATURE_DIR` 下可用文档名称／相对路径的列表，例如 `research.md` 或 `contracts/`。参数包含单引号（如 "I'm Groot"）时，使用转义语法，如 'I'\''m Groot'；可以使用双引号时也可写作 "I'm Groot"。
+1. **准备**：从仓库根目录运行 `SDLC_HOST=c@@SDLC_BIND_0116@@ SDLC_INIT_DIR="${SDLC_PROJECT_ROOT:?}" bash "${SDLC_PLUGIN_ROOT:?}/scripts/bash/setup-tasks.sh" --json`，解析 FEATURE_DIR、TASKS_TEMPLATE_CONTENT、TASKS_TEMPLATE 及 AVAILABLE_DOCS 列表。`FEATURE_DIR` 与 `TASKS_TEMPLATE` 只要提供，对应值就必须为绝对路径。`AVAILABLE_DOCS` 是 `FEATURE_DIR` 下可用文档名称／相对路径的列表，例如 `research.md` 或 `contracts/`。参数包含单引号（如 "I'm Groot"）时，使用转义语法，如 'I'\''m Groot'；可以使用双引号时也可写作 "I'm Groot"。
 
 2. **加载设计文档**：从 FEATURE_DIR 读取：
    - **必需**：plan.md（技术栈、库、结构）、spec.md（带优先级的用户故事）。
@@ -125,13 +125,14 @@ $ARGUMENTS
 3. **执行任务生成流程**：
    - 加载 plan.md，提取技术栈、库及项目结构。
    - 加载 spec.md，提取用户故事及优先级（P1、P2、P3 等）。
-   - data-model.md 存在时：提取实体并映射到用户故事。
+   - data-model.md 存在时，提取实体和受约束字段，包括由字段类型表达的约束，并将它们映射到用户故事。
    - contracts/ 存在时：将接口契约映射到用户故事。
    - research.md 存在时：提取决策，用于准备任务。
    - 按用户故事组织任务，遵循下方任务生成规则。
    - 生成显示用户故事完成顺序的依赖图。
    - 为每个用户故事创建并行执行示例。
    - 验证任务完整性：每个用户故事具备全部必要任务，并能独立测试。
+   - 如果 data-model.md 中有受约束字段，核实每个字段都至少有一项实现任务明确引用 `data-model.md` 及其 `Entity.field`，并且该引用能定位到字段定义。在返回 tasks.md 之前，纠正缺失或无法解析的引用。
 
 4. **生成 tasks.md**：以上述 JSON 输出中的 TASKS_TEMPLATE_CONTENT 为结构。兼容未输出 TASKS_TEMPLATE_CONTENT 的旧准备脚本时，改为读取 TASKS_TEMPLATE。填充：
    - 来自 plan.md 的正确功能名称。
@@ -158,7 +159,7 @@ $ARGUMENTS
 - 对每个剩余钩子，**不要**尝试解释或求值其 `condition` 表达式：
   - 如果钩子没有 `condition` 字段，或该字段为 null／空，将其视为可执行。
   - 如果钩子定义了非空 `condition`，跳过该钩子，将条件求值留给 HookExecutor 实现。
-- 根据钩子命令名构造调用时，将点号（`.`）替换为连字符（`-`）。例如，`sdlc.git.commit` → `@@SDLC_BIND_0160@@sdlc-git-commit`。
+- 根据钩子命令名构造调用时，将点号（`.`）替换为连字符（`-`）。例如，`sdlc.git.commit` → `@@SDLC_BIND_0161@@sdlc-git-commit`。
 - 对每个可执行钩子，根据其 `optional` 标志输出以下内容：
   - **必需钩子**（`optional: false`）——**必须为每个必需钩子输出 `EXECUTE_COMMAND:`**：
     ```
@@ -193,7 +194,7 @@ $ARGUMENTS
 
 任务生成上下文：$ARGUMENTS
 
-生成的 tasks.md 应能立即执行；每项任务必须足够具体，使 LLM 无需额外上下文即可完成。
+生成的 tasks.md 应能立即执行。每项任务必须足够具体，使 LLM 仅凭该功能的设计文档就能完成任务。无需将这些文档复制进任务描述。
 
 ## 任务生成规则
 
@@ -252,7 +253,10 @@ $ARGUMENTS
    - 将每个实体映射到需要它的用户故事。
    - 实体服务多个故事时，放在最早的故事或准备阶段。
    - 关系映射到适当故事阶段的服务层任务。
-   - 对 data-model.md 中具有约束的每个字段（最大长度、可空／必填、枚举值、校验规则），在任务描述中逐字引用约束，不能留给实现时自行决定。
+   - data-model.md 是字段约束的权威来源。约束包括最大／最小长度、可空／必填、枚举值和校验规则，也包括由字段类型表达的约束。
+   - 在实现任务的描述中，通过 `data-model.md` 和准确的 `Entity.field` 明确引用每个受约束字段。只要文档和字段指向都无歧义，纯文本或链接均可。一项共用的实现任务可以引用多个字段。
+   - 将每个引用的字段明确关联到其权威定义。即使任务中的其他字段引用了 data-model.md，也不能把任务中另行提到的字段视为已有引用。
+   - 用引用避免重复陈述约束。无需将约束逐字复制到 tasks.md。不要重述未变的约束。只有任务对权威规则作出补充或收紧时才写明该约束，并标明任务具体补充或收紧了什么。任务专属约束**不得**与字段的权威定义冲突。
 
 4. **来自准备／基础设施**：
    - 共享基础设施 → 准备阶段（Phase 1）。

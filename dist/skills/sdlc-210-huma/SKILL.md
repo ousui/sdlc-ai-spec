@@ -5,6 +5,7 @@ compatibility: Requires an initialized .sdlc project, Bash and Python 3.9+; run 
 metadata:
   author: github-spec-kit
   source: templates/commands/checklist.md
+  version: 1.4.6
 ---
 
 # SDLC AI SPEC sdlc-210-huma

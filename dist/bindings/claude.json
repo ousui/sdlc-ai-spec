@@ -14,7 +14,7 @@
     "@@SDLC_BIND_0007@@": "laude",
     "@@SDLC_BIND_0088@@": "/sdlc-ai-spec:",
     "@@SDLC_BIND_0116@@": "/sdlc-ai-spec:",
-    "@@SDLC_BIND_0154@@": "laude",
+    "@@SDLC_BIND_0153@@": "laude",
     "@@SDLC_BIND_0164@@": "/sdlc-ai-spec:sdlc-200-plan`、`/sdlc-ai-spec:",
     "@@SDLC_BIND_0167@@": "/sdlc-ai-spec:",
     "@@SDLC_BIND_0237@@": "/sdlc-ai-spec:sdlc-110-clar` 或 `/sdlc-ai-spec:",
@@ -47,7 +47,7 @@
     "@@SDLC_BIND_0007@@": "laude",
     "@@SDLC_BIND_0088@@": "/sdlc-ai-spec:",
     "@@SDLC_BIND_0116@@": "laude",
-    "@@SDLC_BIND_0160@@": "/sdlc-ai-spec:"
+    "@@SDLC_BIND_0161@@": "/sdlc-ai-spec:"
   },
   "sdlc-310-xchk": {
     "@@SDLC_BIND_0004@@": "laude",
@@ -57,9 +57,9 @@
     "@@SDLC_BIND_0116@@": "/sdlc-ai-spec:",
     "@@SDLC_BIND_0122@@": "/sdlc-ai-spec:",
     "@@SDLC_BIND_0128@@": "laude",
-    "@@SDLC_BIND_0258@@": "/sdlc-ai-spec:",
-    "@@SDLC_BIND_0260@@": "/sdlc-ai-spec:sdlc-100-spec 细化规格”“运行 /sdlc-ai-spec:",
-    "@@SDLC_BIND_0276@@": "/sdlc-ai-spec:"
+    "@@SDLC_BIND_0278@@": "/sdlc-ai-spec:",
+    "@@SDLC_BIND_0280@@": "/sdlc-ai-spec:sdlc-100-spec 细化规格”“运行 /sdlc-ai-spec:",
+    "@@SDLC_BIND_0296@@": "/sdlc-ai-spec:"
   },
   "sdlc-210-huma": {
     "@@SDLC_BIND_0004@@": "laude",

@@ -1,11 +1,11 @@
 {
   "repository": "https://github.com/github/spec-kit",
-  "tag": "v1.2.1",
-  "version": "1.2.1",
-  "commit": "9dca9bf42a031765ee5e5f2371137f2f26967e11",
+  "tag": "v1.4.6",
+  "version": "1.4.6",
+  "commit": "0595db95189247d4b8fc913c3a9acb2346d15fd1",
   "port_repository": "https://github.com/goedgecloud/sdlc-ai-spec",
-  "port_version": "1.2.1-sdlc.4",
-  "port_revision": 4,
+  "port_version": "1.4.6-sdlc.6",
+  "port_revision": 6,
   "port_author": "Blade",
   "profile": {
     "script": "sh",
@@ -24,9 +24,7 @@
     "implement",
     "converge"
   ],
-  "excluded_commands": [
-    "taskstoissues"
-  ],
+  "excluded_commands": [],
   "local_commands": [
     "init",
     "status"

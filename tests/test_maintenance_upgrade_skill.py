@@ -123,7 +123,10 @@ class MaintenanceUpgradeSkillTests(unittest.TestCase):
 
     def test_structural_changes_and_unknown_aliases_fail_closed(self):
         text = SKILL.read_text(encoding='utf-8')
-        self.assertIn('core command added, removed, renamed, or re-scoped', text)
+        self.assertIn(
+            'core command added, removed, renamed, or re-scoped, '
+            'except for the reviewed retirement of `taskstoissues`', text)
+        self.assertIn('`prepare` validates this retirement through `core_inventory_update`', text)
         self.assertIn('new or changed machine identifiers', text)
         self.assertIn('Do not invent new `structural_aliases` or input aliases', text)
         self.assertGreaterEqual(text.count('`REVIEW_REQUIRED`'), 5)

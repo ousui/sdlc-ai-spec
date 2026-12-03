@@ -64,7 +64,10 @@ Continue automatically only when the existing supported profile remains valid: B
 
 Return `REVIEW_REQUIRED` before changing the accepted source when any of these occurs:
 
-- core command added, removed, renamed, or re-scoped;
+- core command added, removed, renamed, or re-scoped, except for the reviewed retirement of `taskstoissues`.
+  If removal of this already excluded command is the only core inventory change and the other checks in this section pass, continue to section 4.
+  `prepare` validates this retirement through `core_inventory_update`, which checks the exact target commit and the GitHub extension command's path and Git blob.
+  If the check fails, return `REVIEW_REQUIRED`. A verified retirement remains in the list of changes for explicit review at acceptance.
 - `.sdlc` project-data layout or formal artifact path/schema changes;
 - new or changed machine identifiers, enums, placeholders, protocol/config keys, or structural aliases that need a new approved mapping;
 - existing adapter anchor or host rendering no longer applies exactly;

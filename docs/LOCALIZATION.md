@@ -2,7 +2,7 @@
 
 ## 当前交付
 
-九核心、INIT、STATUS、独立 CUT 和 REFINE 共 13 个入口全部位于 `dist/skills/<id>/SKILL.md`。
+九核心、INIT、STATUS、CUT、REFINE 和 LOOP 共 14 个入口全部位于 `dist/skills/<id>/SKILL.md`。
 不保留生成包内宿主私有 Skill，不输出 `user-invocable`、
 `disable-model-invocation`、`argument-hint`；使用宿主默认选择行为。
 Claude 默认扫描 skills/，不重复声明；Codex/Cursor 显式指向 ./skills/。
@@ -23,7 +23,7 @@ Claude 默认扫描 skills/，不重复声明；Codex/Cursor 显式指向 ./skil
 
 1. `src/upstream/**` 是锁定 Spec Kit 原始来源，保持原始字节，不翻译。
 2. `src/templates/**` 是经过产品名称/路径适配后的英文模板基线，用于独立上游对照。
-   独立 CUT 与 REFINE 的中文原始资料位于 `src/skills/` 对应目录，构建时直接复制，
+   独立 CUT、REFINE 与 LOOP 的中文原始资料位于 `src/skills/` 对应目录，构建时直接复制，
    不参与上游命令正文的英中翻译链。
 3. `src/adapters/*.md` 是本项目原创绑定、INIT/STATUS 和项目 README 的英文 source baseline；对应中文审查版本位于 `src/locales/zh-CN/`。
 4. `src/locales/zh-CN/**` 保存面向 Agent/使用者的中文 canonical 呈现；机器契约保持原样。

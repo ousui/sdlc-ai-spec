@@ -56,13 +56,13 @@ class NamingContractTests(unittest.TestCase):
                 name = cells[0].strip('`')
                 self.assertNotIn(name, rows)
                 rows[name] = cells
-        self.assertEqual(set(rows), {target for _, target in EXPECTED} | {'sdlc-cut', 'sdlc-refine'})
+        self.assertEqual(set(rows), {target for _, target in EXPECTED} | {'sdlc-cut', 'sdlc-refine', 'sdlc-410-loop'})
         for item in self.data['skills']:
             self.assertEqual(rows[item['target_id']][1:3], [item['english'], item['chinese']])
         for item in self.data['independent_skills']:
             self.assertEqual(rows[item['target_id']][1:3], [item['english'], item['chinese']])
 
-    def test_local_utilities_are_independent_public_skills(self):
+    def test_local_skills_have_independent_public_names(self):
         self.assertEqual(self.data['independent_skills'], [{
             'target_id': 'sdlc-cut', 'english': 'Split',
             'chinese': '需求拆分与后继材料承接', 'scope': 'utility',
@@ -71,9 +71,14 @@ class NamingContractTests(unittest.TestCase):
             'target_id': 'sdlc-refine', 'english': 'Refine',
             'chinese': '资料梳理与修订', 'scope': 'utility',
             'source_path': 'src/skills/sdlc-refine/SKILL.md',
+        }, {
+            'target_id': 'sdlc-410-loop', 'english': 'Implementation and Convergence Loop',
+            'chinese': '实施与收敛循环', 'scope': 'feature',
+            'source_path': 'src/skills/sdlc-410-loop/SKILL.md',
         }])
-        self.assertNotIn('sdlc-cut', {item['target_id'] for item in self.data['skills']})
-        self.assertNotIn('sdlc-refine', {item['target_id'] for item in self.data['skills']})
+        upstream_or_bound = {item['target_id'] for item in self.data['skills']}
+        independent = {item['target_id'] for item in self.data['independent_skills']}
+        self.assertTrue(upstream_or_bound.isdisjoint(independent))
 
     def test_product_names_do_not_force_a_project_directory_rename(self):
         product = self.data['product']

@@ -35,8 +35,9 @@ class NamingRuntimeTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('naming_loader', package / 'scripts/python/load_workflow.py')
         mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
         self.assertEqual(set(mod.SKILLS), wanted)
-        self.assertNotIn('sdlc-cut', mod.SKILLS)
-        self.assertNotIn('sdlc-refine', mod.SKILLS)
+        for name in INDEPENDENT_SKILLS:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                mod.load(package, 'codex', name)
         with self.assertRaises(ValueError): mod.load(package, 'codex', 'specify')
         with self.assertRaises(ValueError): mod.load(package, 'codex', 'sdlc-999-status')
 

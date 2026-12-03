@@ -114,6 +114,13 @@
       "chinese": "资料梳理与修订",
       "scope": "utility",
       "source_path": "src/skills/sdlc-refine/SKILL.md"
+    },
+    {
+      "target_id": "sdlc-410-loop",
+      "english": "Implementation and Convergence Loop",
+      "chinese": "实施与收敛循环",
+      "scope": "feature",
+      "source_path": "src/skills/sdlc-410-loop/SKILL.md"
     }
   ],
   "identifier_examples": {

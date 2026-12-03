@@ -191,7 +191,7 @@ Unreleased 提升为候选版本的首条发布记录，使机器版本、变更
 
 ## 共享入口与本地化候选恢复
 
-当前分发包在 `dist/skills/` 中提供 13 个公共入口，包含本地 INIT、STATUS、独立 CUT 和 REFINE，
+当前分发包在 `dist/skills/` 中提供全部公共入口，包含本地 INIT、STATUS、CUT、REFINE 和 LOOP，
 不保留宿主私有包装入口。原始英文源码渲染仍独立检查；中文来源资源在
 `src/locales/zh-CN` 中绑定版本。构建和安装不运行翻译服务。原始英文模板映射
 继续供独立比较。已审查中文默认模板呈现会重新生成，已有项目数据保持不变。
@@ -212,7 +212,7 @@ Unreleased 提升为候选版本的首条发布记录，使机器版本、变更
 
 ## 统一公共入口与 STATUS
 
-当前包在 `dist/skills` 中恰好提供 13 个入口：九项上游核心 Skill 加本地 INIT、STATUS、独立 CUT 和 REFINE，不保留宿主私有包装入口。所有公共入口省略 `user-invocable`、
+九项上游核心与所有本地入口共用 `dist/skills`。所有公共入口省略 `user-invocable`、
 `disable-model-invocation` 和 `argument-hint`，使用宿主默认行为。INIT 保留已有项目数据。
 Claude 默认发现 `skills/`，不重复配置自定义路径；其他清单选择 `./skills/`。
 原有 11 个包装入口向上两级解析包根目录；CUT 从自身 Skill 目录定位随附程序。
@@ -223,7 +223,7 @@ STATUS 是可选本地只读辅助能力，不是额外生命周期阶段或上�
 
 升级必须保留 src/adapters/STATUS.md、src/locales/zh-CN/status.md 及其本地资源
 目录记录、src/scripts/python/project_status.py 和测试。这些是本地源码，不是
-复制的上游命令。派生源码生成重建同一 13 项入口包，不覆盖此辅助能力。CUT 与 REFINE 的
+复制的上游命令。派生源码生成保留本地辅助能力。CUT、REFINE 与 LOOP 的
 原始源码来自 `src/skills/` 对应目录，不参与上游命令改名或本地化候选刷新。影响字段
 解释的源码变化需进行 STATUS 兼容性审查和测试；不得静默迁移业务数据。
 既有本地化刷新路径仍仅限已审查的本地化资源变化。

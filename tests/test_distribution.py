@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -41,6 +42,38 @@ class DistributionTests(unittest.TestCase):
                         resolved = (installed.parent / link).resolve()
                         self.assertTrue(resolved.is_relative_to(package.resolve()), link)
                         self.assertTrue(resolved.is_file(), link)
+
+    def test_loop_stage_preflight_uses_the_confirmed_feature_without_persisting_it(self):
+        package = ROOT / 'dist'
+        skill = (package / 'skills/sdlc-410-loop/SKILL.md').read_text()
+        command, = re.findall(r'```bash\n(.*?)\n```', skill, re.S)
+        env = {key: value for key, value in os.environ.items() if not key.startswith('SDLC_')}
+        with tempfile.TemporaryDirectory(prefix='sdlc-loop-feature-') as temp:
+            project = Path(temp).resolve()
+            subprocess.run(
+                [sys.executable, '-I', '-B', str(package / 'scripts/python/init_project.py'),
+                 '--project', str(project), '--json'],
+                env=env, cwd=project, capture_output=True, text=True, check=True, timeout=30,
+            )
+            saved, confirmed = (project / '.sdlc/specs' / name for name in ('001-saved', '002-confirmed'))
+            for feature in (saved, confirmed):
+                feature.mkdir(parents=True)
+                (feature / 'spec.md').write_text('# Specification\n')
+                (feature / 'plan.md').write_text('# Plan\n')
+                (feature / 'tasks.md').write_text('- [ ] T001 Example task.\n')
+            selection = project / '.sdlc/feature.json'
+            selection.write_text(json.dumps({'feature_directory': str(saved.relative_to(project))}))
+            before = selection.read_bytes()
+            env.update(SDLC_HOST='codex', SDLC_PLUGIN_ROOT=str(package),
+                       SDLC_PROJECT_ROOT=str(project), FEATURE_DIR=str(confirmed))
+            for extra in ('', ' --require-spec'):
+                with self.subTest(extra=extra):
+                    result = subprocess.run(
+                        ['bash', '-c', command + extra], env=env, cwd=project,
+                        capture_output=True, text=True, check=True, timeout=30,
+                    )
+                    self.assertEqual(Path(json.loads(result.stdout)['FEATURE_DIR']), confirmed)
+                    self.assertEqual(selection.read_bytes(), before)
 
     def test_exact_reconstruction_of_all_host_prompts(self):
         for host in HOSTS:

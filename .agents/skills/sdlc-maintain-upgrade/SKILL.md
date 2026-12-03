@@ -16,7 +16,7 @@ The user's target is: `$ARGUMENTS`.
 1. User instructions for this maintenance run take precedence over defaults in this skill, subject to repository permissions and safety constraints.
 2. Read the repository-root `AGENTS.md`, then `README.md`, `docs/DEVELOPMENT.md`, `docs/UPGRADING.md`, `docs/LOCALIZATION.md`, `docs/NAMING.md`, `docs/naming-map.json`, `plugin-metadata.json`, and `upstream.lock.json` before writes.
 3. The authoritative deterministic tools are `tools/upgrade.py`, `tools/localize.py`, `tools/port.py`, `tools/build.py`, and `tools/verify.py`. Do not duplicate or weaken their rules inside this skill.
-4. Preserve the existing 13 public product Skills and their execution behavior. This maintenance Skill is repository infrastructure and must never enter `dist/skills`, product manifests, or Marketplace skill inventory.
+4. Preserve all existing public product Skills and their execution behavior. This maintenance Skill is repository infrastructure and must never enter `dist/skills`, product manifests, or Marketplace skill inventory.
 5. Never modify tests, checkers, ignore rules, adapters, or accepted product behavior merely to make a target upstream version pass. A required change outside the approved localization recovery path is a separate maintenance change and this run stops with `REVIEW_REQUIRED`.
 6. Default completion is a **verified, uncommitted detached candidate plus a concise difference report**. Do not call formal `upgrade.py accept`, commit the candidate, push, merge, tag, release, or rewrite the source worktree unless the user separately authorizes that effect.
 7. Do not read or modify real business project `.sdlc` data during this workflow.

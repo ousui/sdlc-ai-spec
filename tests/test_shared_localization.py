@@ -29,16 +29,16 @@ class SharedLocalizationTests(unittest.TestCase):
         package=ROOT/'dist'
         self.assertEqual({p.name for p in (package/'skills').iterdir()},
                          {skill_id(n) for n in ALL_COMMANDS} | set(INDEPENDENT_SKILLS))
-        self.assertEqual(len(list(package.rglob('SKILL.md'))),13)
+        self.assertEqual(len(list(package.rglob('SKILL.md'))), 14)
         for name in ALL_COMMANDS:
             self.assertEqual(len({skill_entry(package,h,name) for h in HOSTS}),1)
         self.assertFalse((package/'adapters').exists())
 
     def test_ui_fields_removed_but_native_source_metadata_preserved(self):
-        for name in ALL_COMMANDS:
-            meta,_=split(skill_entry(ROOT/'dist','codex',name).read_text())
+        for path in (ROOT / 'dist/skills').glob('*/SKILL.md'):
+            meta, _ = split(path.read_text())
             for key in ('user-invocable','disable-model-invocation','argument-hint'):
-                self.assertNotIn(key,meta)
+                self.assertNotIn(key, meta, path)
         # Raw renderer remains a faithful source oracle, not our public policy.
         meta,_=render_source((ROOT/'src/upstream/templates/commands/plan.md').read_text(),'plan','claude')
         self.assertIn('argument-hint',meta)

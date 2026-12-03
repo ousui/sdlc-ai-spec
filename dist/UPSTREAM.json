@@ -4,8 +4,8 @@
   "version": "1.4.6",
   "commit": "0595db95189247d4b8fc913c3a9acb2346d15fd1",
   "port_repository": "https://github.com/goedgecloud/sdlc-ai-spec",
-  "port_version": "1.4.6-sdlc.6",
-  "port_revision": 6,
+  "port_version": "1.4.6-sdlc.7",
+  "port_revision": 7,
   "port_author": "Blade",
   "profile": {
     "script": "sh",
@@ -31,7 +31,8 @@
   ],
   "independent_skills": [
     "sdlc-cut",
-    "sdlc-refine"
+    "sdlc-refine",
+    "sdlc-410-loop"
   ],
   "init_implemented": true,
   "native_host_verified": false,

@@ -63,7 +63,7 @@ class MaintenanceUpgradeSkillTests(unittest.TestCase):
         expected = {skill_id(name) for name in ALL_COMMANDS} | set(INDEPENDENT_SKILLS)
         actual = {p.parent.name for p in (ROOT / 'dist/skills').glob('*/SKILL.md')}
         self.assertEqual(actual, expected)
-        self.assertEqual(len(actual), 13)
+        self.assertEqual(len(actual), 14)
         self.assertNotIn('sdlc-maintain-upgrade', actual)
         self.assertFalse((ROOT / 'dist/skills/sdlc-maintain-upgrade').exists())
 

@@ -11,7 +11,7 @@
 | 确定性工具 | `tools/` | 上游候选、本地化、构建、验证及摘要计算 |
 | 维护运行手册 | `maintenance/` | 维护边界、流程图和面向维护者的长期说明 |
 | 工程规范 | `docs/` | 开发、本地化、升级、命名和验证契约 |
-| 用户产品 | `dist/` | 安装后的 13 个公共 Skill 与 Runtime |
+| 用户产品 | `dist/` | 安装后的公共 Skill 与 Runtime |
 
 ## `sdlc-maintain-upgrade`
 

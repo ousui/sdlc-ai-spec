@@ -211,6 +211,70 @@ class RefineChangesTests(unittest.TestCase):
         self.assertEqual(history.read_bytes(), original)
         self.assertEqual(self.numbering()['next_id'], 'T051')
 
+    def test_one_role_scan_per_check_keeps_each_edits_own_preferred_root(self):
+        changes = storage.changes
+        other = self.f.feature(self.f.main, '002-two')
+        context = changes.resolve(self.f.main)
+        # Both spellings name the same task and ledger. The scan order for
+        # the preceding spec edits must not decide which owner is returned.
+        (other/'tasks.md').write_text('- [ ] T050 Retire\n')
+        (self.feature/'tasks.md').symlink_to('../002-two/tasks.md')
+        (self.feature/'.task-ids.json').symlink_to('../002-two/.task-ids.json')
+        for prefix in (self.prefix, 'specs/002-two/'):
+            name = prefix + 'tasks.md'
+            paths = [self.prefix+'spec.md', 'specs/002-two/spec.md', name]
+            with self.subTest(name=name), mock.patch.object(
+                    changes, 'resolve_alias', wraps=changes.resolve_alias) as lookup, mock.patch.object(
+                    changes, 'document_paths', wraps=changes.document_paths) as documents:
+                owners = changes.task_histories(context, self.root, paths)
+                self.assertEqual(owners, {name: prefix+'.task-ids.json'})
+                documents.assert_called_once()
+                self.assertCountEqual(documents.call_args.args[1], [
+                    self.feature/'spec.md', other/'spec.md', other/'tasks.md'])
+                self.assertCountEqual([call.args[0] for call in lookup.call_args_list],
+                                      [root/leaf for root in (self.feature, other)
+                                       for leaf in ('tasks.md', '.task-ids.json')])
+
+    def test_role_scan_repeats_under_lock_even_for_an_ordinary_document(self):
+        changes = storage.changes
+        other = self.f.feature(self.f.main, '002-two')
+        other_tasks = other/'tasks.md'
+        name = self.prefix+'spec.md'
+        original = (self.feature/'spec.md').read_bytes()
+        plan = self.plan({self.prefix+'obsolete.md': {'action': 'skip'},
+                          name: {'action': 'replace', 'text': 'Must not publish'}})
+        # Repoint a previously unrelated task entry after the unlocked check.
+        lock = changes.write_lock
+
+        def redirect(target):
+            other_tasks.symlink_to('../001-one/spec.md')
+            return lock(target)
+
+        with mock.patch.object(changes, 'write_lock', side_effect=redirect):
+            with self.assertRaisesRegex(ValueError, 'Task edit roles changed'):
+                changes.apply(self.f.main, Path(plan['transaction']))
+        self.assertEqual((self.feature/'spec.md').read_bytes(), original)
+        manifest = Path(plan['transaction'])/'manifest.json'
+        self.assertEqual(json.loads(manifest.read_bytes())['status'], 'prepared')
+        other_tasks.unlink()
+        self.f.apply(plan)
+        self.assertEqual((self.feature/'spec.md').read_text(), 'Must not publish')
+
+    def test_batched_role_lookup_error_never_becomes_missing_history(self):
+        changes = storage.changes
+        other = self.f.feature(self.f.main, '002-two')
+        original = changes.resolve_alias
+
+        def unreadable(path):
+            if path == other/'.task-ids.json':
+                raise ValueError('History unavailable')
+            return original(path)
+
+        with mock.patch.object(changes, 'resolve_alias', side_effect=unreadable):
+            with self.assertRaisesRegex(ValueError, 'History unavailable'):
+                changes.prepare(self.f.main, 'edit', [], [], [self.prefix+'spec.md', self.prefix+'obsolete.md'])
+        self.assertFalse((self.root/'transactions').exists())
+
     def test_direct_task_body_edit_observes_other_requirements_task_entry(self):
         other = self.f.feature(self.f.main, '002-two')
         contracts = other/'contracts'

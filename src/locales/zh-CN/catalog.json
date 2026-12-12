@@ -174,10 +174,10 @@
   "resources": {
     "binding": {
       "source": "src/adapters/BINDING.md",
-      "source_sha256": "6b6c64ebb617f4776eb9a290a94ce2f3695a890e8217e5acf4e04b290be42727",
-      "translation_sha256": "d9f7f5bbc53e38cd5c292cc7de165503f475ca204c6bb928363b5f784a25fd52",
+      "source_sha256": "7ecd47d2a58d20394794cbb112a26ca3e2020d99a21f2ebcc227bb00f5d4458e",
+      "translation_sha256": "58ce79cdda6c600aa781439263fbf5d7a6af3004db6f6cc11e5534b770bbcb2c",
       "status": "reviewed",
-      "reviewer": "AI: Codex session 01a17b27-620b-70d0-b663-491029e6a32f; reviewed explicit deletion and task ID continuation EN/zh-CN binding"
+      "reviewer": "Codex 01a268fb-2963-7d70-816d-a46d5b36be01 reviewed binding EN and zh-CN scope, machine contract and fallback"
     },
     "init": {
       "source": "src/adapters/INIT.md",
@@ -193,10 +193,10 @@
     },
     "status": {
       "source": "src/adapters/STATUS.md",
-      "source_sha256": "36ae1709477b3767e0e44771d393b8861980abde1de43b2bbe40a71a7cc0bd22",
-      "translation_sha256": "219374ce406ecf6226f95a39e41586c3b1e293f00edf7748b1baa0a038e751f8",
+      "source_sha256": "4b28bdae407d659fbf9770285aac8069f6b1228edf978273db3aaab5bcaad5b5",
+      "translation_sha256": "c31a5e98a685b406621232070b6173572d8a2f2de9538a65c7e3ca8302665009",
       "status": "reviewed",
-      "reviewer": "Codex AI: read-only shared storage review"
+      "reviewer": "Codex 01a268fb-2963-7d70-816d-a46d5b36be01 reviewed status EN and zh-CN scope, machine contract and fallback"
     },
     "project-readme": {
       "source": "src/adapters/PROJECT-README.md",

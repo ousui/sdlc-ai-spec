@@ -588,12 +588,19 @@ def main() -> int:
     parser.add_argument('--list', dest='list_features', action='store_true', help='List only this project\'s default specs directory')
     parser.add_argument('--limit', type=int, default=20, help='Directory listing limit, 1..200')
     parser.add_argument('--json', action='store_true', help='Structured stdout instead of Chinese Markdown')
+    parser.add_argument('--compact', action='store_true', help='Omit formatting whitespace in --json output')
     args = parser.parse_args()
+    if args.compact and not args.json:
+        parser.error('--compact requires --json')
     if not 1 <= args.limit <= MAX_ENTRIES:
         parser.error('--limit must be between 1 and 200')
     report = collect_status(Path(__file__).resolve().parents[2], project=args.project,
                             feature=args.feature, list_features=args.list_features, limit=args.limit)
-    print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else markdown(report), end='\n' if args.json else '')
+    if args.json:
+        formatting = {'separators': (',', ':')} if args.compact else {'indent': 2}
+        print(json.dumps(report, ensure_ascii=False, **formatting))
+    else:
+        print(markdown(report), end='')
     return 1 if report['status'] in ('error', 'partial') else 0
 
 

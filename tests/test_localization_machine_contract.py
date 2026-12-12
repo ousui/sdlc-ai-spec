@@ -209,6 +209,18 @@ class LocalizationPrecheckTests(unittest.TestCase):
                 with self.assertRaisesRegex(localize.LocalizationError, 'Resource machine/structure'):
                     localize.precheck_review(name, is_resource=True)
 
+    def test_binding_sections_cannot_be_dropped_or_move_a_command_across_stages(self):
+        text = (localize.LOCALES / 'binding.md').read_text()
+        marker = '<!-- SDLC-BINDING converge -->\n'
+        for replacement in ('', marker * 2, '<!-- SDLC-BINDING unknown -->\n'):
+            with self.assertRaisesRegex(localize.LocalizationError, 'Invalid local binding sections'):
+                localize.validate_resource_contract('binding', text.replace(marker, replacement))
+        # Identical global machine tokens can still send the IMPL counter to CONV.
+        moved = text.replace(marker, '').replace('到清单检查步骤', marker + '到清单检查步骤')
+        self.assertEqual(localize.machine_contract(text), localize.machine_contract(moved))
+        with self.assertRaisesRegex(localize.LocalizationError, 'Local binding contract changed'):
+            localize.validate_resource_contract('binding', moved)
+
     def test_local_policy_resource_critical_clause_drift_is_rejected(self):
         for name, old, new in (
             ('status', '参考入口只提供建议和事实依据，不执行。', '参考入口可以自动执行。'),

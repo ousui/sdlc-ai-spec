@@ -14,7 +14,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 from build import factor,COMMANDS,HOSTS,split,build,skill_entry,INDEPENDENT_SKILLS
-from localize import localized_workflow
+from localize import localized_workflow, resource, translate_body
 spec=importlib.util.spec_from_file_location('sdlc_workflow',ROOT/'dist/scripts/python/load_workflow.py')
 loader=importlib.util.module_from_spec(spec);spec.loader.exec_module(loader)
 
@@ -159,6 +159,37 @@ class DistributionTests(unittest.TestCase):
                 self.assertIn('--host "${SDLC_HOST:?}" --skill '+EXPECTED[name],entry)
                 self.assertIn('COMPLETE stdout',entry)
                 self.assertNotIn('## Outline',entry)
+
+    def test_local_helpers_are_scoped_without_filtering_workflows(self):
+        for host in HOSTS:
+            for name in COMMANDS:
+                with self.subTest(host=host, name=name):
+                    body = loader.load(ROOT / 'dist', host, EXPECTED[name])
+                    tail = resource('output-language') + translate_body(name, host)
+                    self.assertTrue(body.endswith(tail))
+                    prefix = body[:-len(tail)]
+                    self.assertNotIn('SDLC-BINDING', prefix)
+                    for clause in ('project-paths.sh', 'memory/long-term.md', 'FEATURE_JSON',
+                                   '只读阶段不准备、应用或恢复编辑', 'skills/sdlc-refine/references/compatibility.md'):
+                        self.assertIn(clause, prefix)
+                    for helper, enabled in (
+                        ('store_changes.py', name != 'analyze'),
+                        ('recover-lock', name != 'analyze'),
+                        ('task_ids.py', name in ('tasks', 'converge')),
+                        ('TASKS_TEMPLATE_CONTENT', name == 'tasks'),
+                        ('task_proposal.py', name in ('implement', 'converge')),
+                        ('"mark":', name == 'implement'),
+                        ('"append":', name == 'converge'),
+                        ('checklist_counts.py', name == 'implement'),
+                        ('code_ranges.py', name == 'converge'),
+                    ):
+                        self.assertEqual(helper in prefix, enabled, helper)
+                    entry = skill_entry(ROOT / 'dist', host, name).read_text()
+                    self.assertIn('--offset 0 --limit 100', entry)
+                    self.assertIn('不得用残缺输出继续', entry)
+            status = loader.load(ROOT / 'dist', host, 'sdlc-status')
+            self.assertIn('project_status.py" --json --compact', status)
+            self.assertNotIn('checklist_counts.py', status)
 
     def test_factor_structure_or_reserved_token_change_fails(self):
         with self.assertRaises(ValueError):factor({'codex':'x\n','claude':'x\ny\n','cursor':'x\n'})

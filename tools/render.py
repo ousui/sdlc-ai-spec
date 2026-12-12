@@ -148,8 +148,34 @@ def relocate_body(body: str, host: str) -> str:
     return capability_references(product_prose(identifiers(body)))
 
 
-def binding(host: str) -> str:
-    template = (ROOT/'src'/'adapters'/'BINDING.md').read_text()
+# Only local instructions vary by stage. Never filter command text or hooks.
+BINDING_STAGES = {
+    'common': COMMANDS,
+    'edit': tuple(name for name in COMMANDS if name != 'analyze'),
+    'allocate': ('tasks', 'converge'),
+    'tasks': ('tasks',),
+    'proposal': ('implement', 'converge'),
+    'implement': ('implement',),
+    'converge': ('converge',),
+}
+
+
+def binding_parts(text: str) -> dict[str, str]:
+    parts = re.split(r'^<!-- SDLC-BINDING ([a-z]+) -->\n', text, flags=re.MULTILINE)
+    if ('common', *parts[1::2]) != tuple(BINDING_STAGES) or any(
+            not part.strip() or 'SDLC-BINDING' in part for part in parts[::2]):
+        raise ValueError('Invalid local binding sections')
+    return dict(zip(BINDING_STAGES, parts[::2]))
+
+
+def stage_binding(text: str, name: str) -> str:
+    if name not in COMMANDS:
+        raise ValueError('Unknown binding stage: ' + name)
+    return ''.join(part for key, part in binding_parts(text).items() if name in BINDING_STAGES[key])
+
+
+def binding(host: str, name: str) -> str:
+    template = stage_binding((ROOT/'src'/'adapters'/'BINDING.md').read_text(), name)
     detail = ('Use the host-provided `${CLAUDE_PLUGIN_ROOT}` or the absolute path of this loaded SKILL.md.'
               if host == 'claude' else
               'Use the absolute path of this loaded SKILL.md; do not assume a host-specific plugin-root environment variable exists.')

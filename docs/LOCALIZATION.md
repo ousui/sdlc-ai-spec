@@ -104,6 +104,11 @@ SPEC 原文代码围栏中的 requirements.md 是文档内容示例，不是可�
 绑定说明、INIT/STATUS 和项目 README 有独立来源绑定。模板和内置清单还分别
 绑定完整英文输入与译文；这些资源全部进入构建身份。最后再做无损 factoring，写入 dist。
 
+仅本地绑定说明按阶段选段。英文 `BINDING.md` 与中文 `binding.md` 的
+`SDLC-BINDING` 分隔符、顺序和每段机器契约必须对应。首段保留公共路径、权限与只读规则。
+`tools/render.py` 选取本阶段需要的编辑、取号或辅助命令，移除分隔符后再拼接完整的
+语言约定和命令正文。不得对上游正文、条件钩子或询问步骤做选段。
+
 ```sh
 uv run --locked python -B tools/localize.py check
 uv run --locked python -B tools/build.py --marketplaces

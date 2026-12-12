@@ -191,30 +191,36 @@ def editable(name: str, context: dict) -> bool:
 
 def task_histories(context: dict, target: Path, paths: list[str]) -> dict:
     """Associate edited file identities with their requirement's canonical tasks."""
+    if not paths:
+        return {}
+    bindings = edit_bindings(context, target, paths)
+    specs = target / 'specs'
+    # Even an ordinary document may be another requirement's task or ledger
+    # target. Share the directory walk and role lookups only within this check.
+    # Prepare, preflight and locked publication each take a fresh view.
+    discovered = [root for root in specs.iterdir() if root.is_dir()] if specs.is_dir() else []
+    roles = {}
     result = {}
     for name in paths:
-        binding = edit_binding(context, target, name)
+        binding = bindings[name]
         actual = Path(binding['path'])
         roots = []
         parts = Path(name).parts
         if len(parts) >= 3 and parts[0] == 'specs':
-            roots.append(target / 'specs' / parts[1])
+            roots.append(specs / parts[1])
         try:
-            physical = actual.relative_to(target / 'specs')
+            physical = actual.relative_to(specs)
         except ValueError:
             physical = None
         if physical is not None and len(physical.parts) >= 2:
-            roots.append(target / 'specs' / physical.parts[0])
-        if (target / 'specs').is_dir():
-            # A standard task or history entry in another requirement can link
-            # to this edited file even when the edit address itself has no links.
-            roots.extend(path for path in (target / 'specs').iterdir() if path.is_dir())
+            roots.append(specs / physical.parts[0])
         task_owners = []
-        for root in dict.fromkeys(roots):
-            # resolve_alias proves a stable cycle before excluding an entry;
-            # Path.resolve() reports loops differently across Python versions.
-            tasks = resolve_alias(root / 'tasks.md')
-            history = resolve_alias(root / task_ids.LEDGER)
+        # Preserve each document's preferred spelling and compare identities
+        # independently. Only resolve_alias can establish a stable cycle.
+        for root in dict.fromkeys([*roots, *discovered]):
+            if root not in roles:
+                roles[root] = resolve_alias(root / 'tasks.md'), resolve_alias(root / task_ids.LEDGER)
+            tasks, history = roles[root]
             if history is not None and same_target(actual, history):
                 raise ValueError('Task ID history is maintained with tasks; direct edits are unsupported: ' + name)
             if tasks is not None and same_target(actual, tasks):

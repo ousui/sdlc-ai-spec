@@ -14,7 +14,8 @@ workspace's feature.json.feature_directory (isolated per shared worktree). Relat
 project. SDLC_FEATURE is only a label. Listing and inspecting another feature
 never persists selection. Neither branch names nor timestamps select a feature.
 
-Use the installed standard-library-only project_status.py. Report current loaded
+Use the installed standard-library-only project_status.py with `--json --compact`
+to omit formatting whitespace while keeping the complete response. Report current loaded
 plugin identity separately from historical initialization versions. Show known
 artifact paths and recognized checkbox counts. Exclude code/comments/example
 sections. Duplicates, unrecognized formats, unreadable data and truncation must

@@ -13,7 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from render import ROOT, COMMANDS, HOSTS, render_source, relocate_body
+from render import ROOT, COMMANDS, HOSTS, render_source, relocate_body, binding_parts, stage_binding
 from naming import invocation, product_prose
 
 LOCALES = ROOT / 'src/locales/zh-CN'
@@ -378,7 +378,7 @@ def translated_metadata(name: str, source_meta: dict) -> dict:
 RESOURCE_SOURCE_EQUIVALENT = frozenset(('binding', 'init', 'project-readme'))
 RESOURCE_REQUIRED_CLAUSES = {
     'status': (
-        'python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/project_status.py" --json',
+        'python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/project_status.py" --json --compact',
         '没有 `--write`、`--fix` 或输出文件参数。',
         '参考入口只提供建议和事实依据，不执行。',
         '正常、异常、重复查询均不更改项目文件、Git 索引、配置、分支、任务勾选、当前需求、缓存或报告；',
@@ -414,6 +414,14 @@ def validate_resource_contract(name: str, text: str) -> None:
         source = (ROOT / source_path).read_text(encoding='utf-8')
         if machine_contract(source) != machine_contract(text):
             raise LocalizationError('Resource machine/structure contract changed: ' + name)
+        if name == 'binding':
+            try:
+                baseline, translation = binding_parts(source), binding_parts(text)
+            except ValueError as error:
+                raise LocalizationError(str(error)) from error
+            for key in baseline:
+                if machine_contract(baseline[key]) != machine_contract(translation[key]):
+                    raise LocalizationError('Local binding contract changed: ' + key)
     clauses = RESOURCE_REQUIRED_CLAUSES.get(name, ())
     normalized = _normalized_prose(text)
     for clause in clauses:
@@ -533,16 +541,16 @@ def restore_template(name: str, actual: str) -> str:
     return presentation_source(name)
 
 
-def localized_binding(host: str) -> str:
+def localized_binding(host: str, name: str) -> str:
     if host not in HOSTS:
         raise LocalizationError('Unknown host: ' + host)
     detail = ('优先使用宿主替换的 `${CLAUDE_PLUGIN_ROOT}`，或已加载 SKILL.md 的绝对路径。'
               if host == 'claude' else '使用已加载 SKILL.md 的绝对路径，不假定宿主专用环境变量存在。')
-    return resource('binding').replace('@HOST@', host).replace('@ROOT_DETAIL@', detail)
+    return stage_binding(resource('binding'), name).replace('@HOST@', host).replace('@ROOT_DETAIL@', detail)
 
 
 def localized_workflow(name: str, host: str) -> str:
-    return localized_binding(host) + resource('output-language') + translate_body(name, host)
+    return localized_binding(host, name) + resource('output-language') + translate_body(name, host)
 
 
 def check_all() -> dict:

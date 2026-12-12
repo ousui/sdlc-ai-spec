@@ -72,14 +72,14 @@ def run_tests(suite, evidence, progress):
     return result
 
 
-def normalize(text: str,host: str, *, ported: bool) -> str:
+def normalize(text: str,host: str, *, ported: bool, name: str) -> str:
     """Independent comparison projection; only allowlisted address changes.
 
     No paragraphs, business words, sections, punctuation or whitespace are
     stripped. Unexpected prose is a failing difference, not a normalization.
     """
     if ported:
-        prefix='\n'+binding(host)
+        prefix='\n'+binding(host,name)
         if not text.startswith(prefix):raise AssertionError('Package binding is missing or modified')
         text=text[len(prefix):]
         shell=(r'SDLC_HOST='+host+r' SDLC_INIT_DIR="\$\{SDLC_PROJECT_ROOT:\?\}" '
@@ -180,7 +180,7 @@ def _verify(upstream, baselines, evidence, progress):
             passed('source_renderer_vs_installed_cli',host+'/'+name)
             meta,entry=split(skill_entry(package,host,name).read_text())
             loader=subprocess.run([sys.executable,'-I','-B',str(package/'scripts/python/load_workflow.py'),'--host',host,'--skill',EXPECTED[name]],capture_output=True,text=True,check=True)
-            body='\n'+binding(host)+english_body(name,host)
+            body='\n'+binding(host,name)+english_body(name,host)
             require_equal(loader.stdout,localized_workflow(name,host),'Localized complete workflow '+host+'/'+name)
             passed('localized_workflow_source_binding',host+'/'+name)
             if '--host "${SDLC_HOST:?}" --skill '+EXPECTED[name] not in entry or 'COMPLETE stdout' not in entry:
@@ -196,10 +196,10 @@ def _verify(upstream, baselines, evidence, progress):
             for field in ('user-invocable','disable-model-invocation','argument-hint'):
                 expected_meta.pop(field,None)
             require_equal(meta,expected_meta,'Shared localized metadata '+host+'/'+name)
-            require_equal(normalize(oracle_body,host,ported=False),normalize(body,host,ported=True),'Migrated body '+host+'/'+name)
+            require_equal(normalize(oracle_body,host,ported=False,name=name),normalize(body,host,ported=True,name=name),'Migrated body '+host+'/'+name)
             # Negative control proves normalization cannot hide a prose mutation.
             mutated=body+'\nUNAPPROVED BUSINESS RULE\n'
-            if normalize(mutated,host,ported=True)==normalize(oracle_body,host,ported=False):
+            if normalize(mutated,host,ported=True,name=name)==normalize(oracle_body,host,ported=False,name=name):
                 raise AssertionError('Normalization hides business changes')
             for token in ('{SCRIPT}','{ARGS}','__SPECKIT_COMMAND_','__AGENT__'):
                 if token in body:raise AssertionError('Unrendered token '+token)

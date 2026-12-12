@@ -4,7 +4,7 @@
 
 This is the @HOST@ package of SDLC AI SPEC. Resolve paths before executing the unchanged workflow below.
 
-- @ROOT_DETAIL@ `SDLC_PLUGIN_ROOT` is the package directory two levels above the loaded core skill directory (`skills/<name>/SKILL.md`). Do not infer it from the business working directory or assume this variable is already exported. Use one complete package during normal execution. If an update removes that package, locate the current package from the host's current Skill catalog, installation record or an explicit user path; never guess by cache version ordering. Read its entry and `skills/sdlc-refine/references/compatibility.md`, assess compatibility and prior effects, then reload the complete workflow from the selected package. Do not mix packages or replay unverified writes. A version difference or a missing old package alone does not require migration or another user invocation.
+- @ROOT_DETAIL@ `SDLC_PLUGIN_ROOT` is two levels above the loaded skill directory (`skills/<name>/SKILL.md`). Never infer it from the project or assume it is exported. Use one complete package. If it disappears, follow entry recovery and `skills/sdlc-refine/references/compatibility.md` before reloading. Never mix packages or replay unverified writes.
 - Keep the shell working directory in the selected business project. Run `SDLC_HOST=@HOST@ bash "${SDLC_PLUGIN_ROOT:?}/scripts/bash/project-paths.sh"` to resolve the selected code project and its effective `.sdlc` store. When the user explicitly selected a project, pass its absolute path as command-local `SDLC_INIT_DIR`. Use the returned `PROJECT_ROOT` as `SDLC_PROJECT_ROOT`. If the project is missing or invalid, stop; run `sdlc-000-init` explicitly to initialize or complete the project; do not fall back to another tool.
 - Set these resolved absolute values in EVERY shell invocation that uses them; shell state is not guaranteed to persist across tool calls. `${VAR:?}` intentionally fails on an unresolved variable. For non-shell file tools, substitute the resolved absolute value rather than passing `${VAR}` literally. Never change directory to the plugin to fix a resource lookup.
 - Before creating/updating feature files, call the same `project-paths.sh --feature <resolved-feature-directory>` with command-local `SDLC_INIT_DIR` to validate that explicit paths and symlinks cannot target this plugin. The script is read-only and is not an initializer. Project state, current feature and constitution are never written under the plugin.
@@ -22,6 +22,9 @@ Interpret every `.sdlc/` data reference below relative to `SDLC_DIR`; interpret 
 
 Explicit feature input takes precedence over saved selection. Merely resolving storage, creating a new feature or editing explicitly named files does not require a valid unused selection. When the workflow needs saved selection, use only this workspace's record; do not fall back to another store. Preserve the existing persistence and read-only rules. Explicit `.` or `./` selects the code project directory, subject to the same path checks. Independent local and authority data roots must not overlap.
 
+Stay within this workflow’s authorization. Keep external feature checks and never redirect them to authority when a local copy exists. Read-only stages never prepare, apply or recover edits. In `tasks.md` only active tasks count. Never restore retired work from snapshots or treat reserved numbers as gaps or evidence of completion.
+
+<!-- SDLC-BINDING edit -->
 For model-authored writes inside the effective store, prepare a candidate before editing documents:
 
 ```sh
@@ -34,16 +37,45 @@ Repeat `--path` for all files in this change. Edit only the returned `proposal.j
 python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/store_changes.py" apply --project "${SDLC_PROJECT_ROOT:?}" --transaction '<returned-transaction-directory>'
 ```
 
-Ordinary edit snapshots cover only the selected files, their task ID history when editing `tasks.md`, `init-options.json` and the current workspace's `FEATURE_JSON`. Unrelated artifacts and other worktrees' selections do not invalidate the candidate; changes to these targets or required bindings do. Import and collection retain their source/target snapshot checks.
+An edit watches selected files, task numbering history where applicable, `init-options.json` and this workspace’s `FEATURE_JSON`. Import and collection retain source and target checks.
 
+All packaged writers use the store lock. Unresolved decisions or changed inputs stop publication. Prepare again after review. Diagnose interrupted applications before using `recover`. Never remove another operation’s lock or overwrite later edits.
+
+If a stopped process left a lock after INIT or preparation, use `sdlc_store.py recover-lock --project` with the selected project. It only releases a lock whose recorded process is no longer running; an interrupted data application still requires `store_changes.py recover`. Incomplete ownership or a live owner stops recovery.
+
+<!-- SDLC-BINDING allocate -->
 Task numbering after refinement is an explicit local storage extension. Before TASK, CONV or an authorized revision allocates new task IDs, read the selected requirement's active IDs and reserved maximum:
 
 ```sh
 python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/task_ids.py" --project "${SDLC_PROJECT_ROOT:?}" --feature '<resolved-feature-directory>'
 ```
 
-Use the returned `high_water` as the allocation maximum (`M` in CONV), starting new IDs at `next_id`. Keep IDs for retained obligations; never assign a retired ID to different work. A new requirement with no history still starts at `T001`. The read-only helper includes `.task-ids.json` beside `tasks.md`; this is numbering metadata, not active work or evidence of completion. Do not restore retired tasks from transaction snapshots or treat reserved numbers as implementation gaps. TASK preserves this history when regenerating an existing requirement; IMPL executes only active task checkboxes. The edit transaction maintains the maximum when removing IDs and thereafter, even when deleting the entire task file, and rejects reuse of retired IDs. It does not retain discarded business text or create history for unchanged task sets. Never manually reset or delete the history; apply/recover it with the task change. An unreadable record stops allocation rather than restarting at `T001`.
+Allocate from `next_id` above `high_water` (`M` in CONV). Without history start at `T001`. Keep existing obligations’ IDs. Never reassign retired IDs. The transaction maintains `.task-ids.json` beside `tasks.md` after IDs are removed, even on file deletion. Preserve this metadata during regeneration, apply and recovery. Never reset or delete it. Stop allocation if unreadable.
 
-This applies existing workflow authorization, not new permission to change other artifacts. Unresolved decisions or changed inputs stop publication; prepare again rather than forcing stale changes. Packaged writing helpers acquire the same store lock. Explicit external feature directories retain their existing path checks; do not redirect them into authority when a local copy exists. Read-only stages do not prepare or apply candidates. An interrupted application is diagnosed and can be restored with the same program's `recover` action; never delete another operation's lock or overwrite later edits to force recovery.
+<!-- SDLC-BINDING tasks -->
+Use the current complete `TASKS_TEMPLATE_CONTENT` once, including project overrides. Read `TASKS_TEMPLATE` only for the original missing-field fallback. Reacquire truncated output.
 
-If a stopped process left a lock after INIT or preparation, use `sdlc_store.py recover-lock --project` with the selected project. It only releases a lock whose recorded process is no longer running; an interrupted data application still requires `store_changes.py recover`. Incomplete ownership or a live owner stops recovery.
+<!-- SDLC-BINDING proposal -->
+For a fresh single-file `specs/<feature>/tasks.md` edit, optionally generate the complete proposal after `prepare`. Send JSON on stdin with `sha256` of the exact bytes reviewed, never a later digest. Review before the same `apply`. If unsupported, review the full candidate manually. On error or drift stop and recheck the inputs.
+
+```sh
+python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/task_proposal.py" --project "${SDLC_PROJECT_ROOT:?}" --transaction '<returned-transaction-directory>'
+```
+
+<!-- SDLC-BINDING implement -->
+Use `{"sha256":"...","mark":["T001"]}` only when marking verified completed active tasks at the original step.
+
+At the checklist step, optionally count all files read-only. `rows` lists file, total, checked and unchecked. Preserve the table, question, wait, stop and continue rules. On failure, ambiguity or incomplete output perform the original full check. Never substitute STATUS or assume a pass.
+
+```sh
+python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/checklist_counts.py" --project "${SDLC_PROJECT_ROOT:?}" --feature '<resolved-feature-directory>'
+```
+
+<!-- SDLC-BINDING converge -->
+Only after the findings summary, pass `{"sha256":"...","append":"..."}` with one complete new convergence section including separators. Without actionable gaps, prepare and write nothing.
+
+For overlapping code reads in this round only, request 1-based inclusive lines from one file and version. Keep path, digest, original lines and evidence per obligation including zero hits. Pin a known digest with `--sha256`. On failure, truncation or drift recheck the original evidence without reusing stale text.
+
+```sh
+python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/code_ranges.py" --project "${SDLC_PROJECT_ROOT:?}" --path '<project-relative-code-file>' 1-60 21-80
+```

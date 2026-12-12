@@ -471,6 +471,47 @@ class StatusTests(unittest.TestCase):
         p=subprocess.run([sys.executable,'-I','-B',str(SCRIPT),'--limit','0'],cwd=self.project,capture_output=True,text=True,timeout=10)
         self.assertEqual(p.returncode,2)
 
+    def test_compact_json_preserves_the_same_snapshot_and_exit_code(self):
+        (self.state/'init-options.json').write_text('{"sdlc_version": 1.25}')
+        (self.state/'specs/002-other').mkdir()
+        (self.feature/'checklists').mkdir()
+        (self.feature/'checklists/review.md').write_text('# 清单\n- [ ] 保留空格: a, b\n')
+        before = snapshot(self.project)
+        for state, code, options in (('ok', 0, {}), ('partial', 1, {'limit': 1}),
+                                     ('error', 1, {'feature': 'absent'})):
+            with self.subTest(state=state):
+                report = self.collect(list_features=True, **options)
+                self.assertEqual(report['status'], state)
+                if state != 'ok':
+                    self.assertTrue(report['warnings'])
+                if state != 'error':
+                    self.assertEqual(report['tasks']['pending'][0]['line'], 2)
+                    self.assertEqual(report['checklists'][0]['pending'][0]['text'], '保留空格: a, b')
+                    self.assertEqual(report['initialization']['recorded_plugin_version'], 1.25)
+                # Reuse the exact snapshot, including its timestamp, for both CLI renderings.
+                for flags, expected in (([], json.dumps(report, ensure_ascii=False, indent=2)),
+                                        (['--compact'], json.dumps(report, ensure_ascii=False, separators=(',', ':')))):
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with patch.object(sys, 'argv', [str(SCRIPT), '--json', *flags]), \
+                            patch.object(status, 'collect_status', return_value=report) as collect, \
+                            redirect_stdout(stdout), redirect_stderr(stderr):
+                        self.assertEqual(status.main(), code)
+                    collect.assert_called_once()
+                    self.assertEqual(stderr.getvalue(), '')
+                    self.assertEqual(stdout.getvalue(), expected + '\n')
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_compact_without_json_is_rejected_before_collection(self):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(sys, 'argv', [str(SCRIPT), '--compact']), \
+                patch.object(status, 'collect_status') as collect, \
+                redirect_stdout(stdout), redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+            status.main()
+        collect.assert_not_called()
+        self.assertEqual(error.exception.code, 2)
+        self.assertEqual(stdout.getvalue(), '')
+        self.assertIn('--compact requires --json', stderr.getvalue())
+
     def test_git_discovery_timeouts_return_json_errors_without_writing(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
         subprocess.run(['git', 'init', '-q', str(self.project)], env=env,

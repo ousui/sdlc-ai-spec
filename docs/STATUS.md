@@ -25,6 +25,7 @@ python3 -I -B "$SDLC_PLUGIN_ROOT/scripts/python/project_status.py" --project "$P
 | `--list` | 列出本项目默认 `.sdlc/specs` 下的需求，不扫描其他工作区 |
 | `--limit N` | 目录结果展示上限，默认 20，允许 1–200 |
 | `--json` | 一个结构化 stdout 对象，不写 status.json |
+| `--compact` | 仅搭配 `--json`，省去 JSON 排版空白。内置入口使用该组合，字段、诊断及退出码保持不变 |
 
 项目：明确参数 > `SDLC_INIT_DIR` > 公共解析器的工作区发现。有效资料库有本地用本地，否则使用权威库。
 需求：明确参数 > `SDLC_FEATURE_DIRECTORY` > 当前工作区的 `feature.json.feature_directory`。共享 worktree 的选择记录位于权威库的 `workspaces/`。

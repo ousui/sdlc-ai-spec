@@ -79,11 +79,11 @@ class NamingRuntimeTests(unittest.TestCase):
         for host in HOSTS:
             proc = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'dist/scripts/python/load_workflow.py'),
                 '--host', host, '--skill', 'sdlc-310-xchk'], capture_output=True, text=True, check=True, timeout=10)
-            full = '\n' + binding(host) + english_body('analyze', host)
-            normal = normalize(full, host, ported=True)
-            self.assertNotEqual(normal, normalize(full.replace('STRICTLY READ-ONLY', 'WRITES ALLOWED'), host, ported=True))
-            self.assertNotEqual(normal, normalize(full + '\nUNAPPROVED BUSINESS RULE\n', host, ported=True))
-            self.assertNotEqual(normal, normalize(full + '\n/sdlc-900-fake\n', host, ported=True))
+            full = '\n' + binding(host, 'analyze') + english_body('analyze', host)
+            normal = normalize(full, host, ported=True, name='analyze')
+            self.assertNotEqual(normal, normalize(full.replace('STRICTLY READ-ONLY', 'WRITES ALLOWED'), host, ported=True, name='analyze'))
+            self.assertNotEqual(normal, normalize(full + '\nUNAPPROVED BUSINESS RULE\n', host, ported=True, name='analyze'))
+            self.assertNotEqual(normal, normalize(full + '\n/sdlc-900-fake\n', host, ported=True, name='analyze'))
 
     def test_all_diagnostic_commands_resolve_to_an_installed_skill(self):
         common = ROOT / 'dist/scripts/bash/common.sh'

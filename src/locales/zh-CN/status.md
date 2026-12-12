@@ -20,7 +20,7 @@
 ## 2. 运行一次内置只读采集器
 
 ```sh
-python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/project_status.py" --json
+python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/project_status.py" --json --compact
 ```
 
 用户要求列出当前项目的需求时增加 `--list`。明确路径使用独立参数并正确引用，

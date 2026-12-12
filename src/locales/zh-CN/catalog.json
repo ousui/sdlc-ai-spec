@@ -174,10 +174,10 @@
   "resources": {
     "binding": {
       "source": "src/adapters/BINDING.md",
-      "source_sha256": "7ecd47d2a58d20394794cbb112a26ca3e2020d99a21f2ebcc227bb00f5d4458e",
-      "translation_sha256": "58ce79cdda6c600aa781439263fbf5d7a6af3004db6f6cc11e5534b770bbcb2c",
+      "source_sha256": "bebaf5bc4647538a925594cb1b319a5882f10fd030ac828949f1138735421bb7",
+      "translation_sha256": "fe49bc0ca723a9e54650d9414f25d64d4adebba4e1c96dc678d894ad98de7015",
       "status": "reviewed",
-      "reviewer": "Codex 01a268fb-2963-7d70-816d-a46d5b36be01 reviewed binding EN and zh-CN scope, machine contract and fallback"
+      "reviewer": "Codex 01a268fb-2963-7d70-816d-a46d5b36be01 reviewed EN and zh-CN task numbering against next_id and high_water"
     },
     "init": {
       "source": "src/adapters/INIT.md",

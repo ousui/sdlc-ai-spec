@@ -285,6 +285,15 @@ class StatusTests(unittest.TestCase):
         for text in ('````md\n```\n- [ ] T001 nope\n```\n````\n','~~~\n- [ ] T001 nope'):
             self.assertEqual(status.checkbox_counts(text,tasks=True)['total'],0)
 
+    def test_list_fences_end_with_their_item_but_keep_blank_lines_and_code(self):
+        text = ('- [X] T001 outer\n  1. [ ] T002 nested\n     ~~~md\n     - [ ] T990 code\n\n'
+                '     - [ ] T991 still code\n  - [ ] T003 sibling\n    ```md\n    - [ ] T992 code\n'
+                '- [ ] T004 top\n\n  ```md\n  - [ ] T993 code\n  ```\n- [ ] T005 last\n')
+        self.assertEqual([(n, key) for n, _, _, key in status.checkboxes(text)],
+                         [(1, 'T001'), (2, 'T002'), (7, 'T003'), (10, 'T004'), (15, 'T005')])
+        # At document level, the opening fence's own indentation is optional on later lines.
+        self.assertEqual(list(status.checkboxes('  ~~~md\n- [ ] T999 code\n~~~\n')), [])
+
     def test_numbered_example_sections_do_not_hide_similarly_named_business_sections(self):
         text = ('## 1. 示例\n- [ ] T901 code\n## 2) Usage Examples: export\n- [ ] T902 code\n'
                 '## 3. 示例页面管理\n- [ ] T003 active\n## 4) Examples management\n- [x] T004 active\n')

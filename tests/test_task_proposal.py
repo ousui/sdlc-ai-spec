@@ -83,6 +83,16 @@ class TaskProposalTests(unittest.TestCase):
         self.check_candidate(plan, {'append': suffix}, original + suffix.encode())
         self.assertEqual(json.loads(self.history.read_bytes())['high_water'], 1001)
 
+    def test_append_keeps_sibling_task_after_unclosed_list_fence(self):
+        original = (b'## Phase 1: Prepare\n- [X] T001 release\n  ```sh\n  npm test\n'
+                    b'- [ ] T002 still active\n  ```sh\n  npm verify\n  ```\n')
+        self.tasks.write_bytes(original)
+        plan = self.prepare()
+        suffix = '## 阶段 2：收敛\n- [ ] T002 fix per FR-002 (missing)\n'
+        self.request(plan, {'append': suffix})
+        suffix = suffix.replace('T002', 'T003') + '- [ ] T004 verify per FR-003 (partial)\n'
+        self.check_candidate(plan, {'append': suffix}, original + suffix.encode())
+
     def test_rejects_unreviewed_ambiguous_or_unsupported_changes(self):
         self.tasks.write_bytes(b'- [ ] T001 first\n- [x] T002 done\n<!-- [ ] T003 comment -->\n')
         plan = self.prepare()

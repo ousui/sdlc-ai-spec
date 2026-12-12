@@ -50,7 +50,7 @@ Task numbering after refinement is an explicit local storage extension. Before T
 python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/task_ids.py" --project "${SDLC_PROJECT_ROOT:?}" --feature '<resolved-feature-directory>'
 ```
 
-Allocate from `next_id` above `high_water` (`M` in CONV). Without history start at `T001`. Keep existing obligations’ IDs. Never reassign retired IDs. The transaction maintains `.task-ids.json` beside `tasks.md` after IDs are removed, even on file deletion. Preserve this metadata during regeneration, apply and recovery. Never reset or delete it. Stop allocation if unreadable.
+Always start new IDs at the returned `next_id`, even without a history file. It is `T001` only when `high_water == 0`. CONV uses `high_water` as `M`. Keep existing obligations’ IDs. Never reassign retired IDs. The transaction maintains `.task-ids.json` beside `tasks.md` after IDs are removed, even on file deletion. Preserve this metadata during regeneration, apply and recovery. Never reset or delete it. Stop allocation if unreadable.
 
 <!-- SDLC-BINDING tasks -->
 Use the current complete `TASKS_TEMPLATE_CONTENT` once, including project overrides. Read `TASKS_TEMPLATE` only for the original missing-field fallback. Reacquire truncated output.

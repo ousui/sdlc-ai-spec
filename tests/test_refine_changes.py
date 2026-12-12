@@ -659,10 +659,22 @@ class RefineChangesTests(unittest.TestCase):
                 self.f.runpy('store_changes.py', 'recover', '--transaction', plan['transaction'], project=project)
                 self.assertEqual(storage.files(target), before)
 
+    def test_missing_history_does_not_reset_active_task_numbers(self):
+        tasks = self.feature / 'tasks.md'
+        for text, maximum, next_id in (('', 0, 'T001'), ('- [ ] T001 first\n- [x] T042 last\n', 42, 'T043')):
+            with self.subTest(maximum=maximum):
+                tasks.write_text(text)
+                result = self.numbering()
+                self.assertFalse(result['history_present'])
+                self.assertEqual((result['high_water'], result['next_id']), (maximum, next_id))
+                self.assertFalse((self.feature / '.task-ids.json').exists())
+
     def test_task_and_convergence_consumers_load_numbering_adapter_for_each_host(self):
         # Exercise the distributed loader: a record without a consuming workflow
         # is insufficient. The raw upstream workflow remains separately verified.
         import load_workflow
+        zero_condition = '`high_water == 0`'
+        self.assertIn(zero_condition, (storage.ROOT / 'src/adapters/BINDING.md').read_text())
         for host in ('codex', 'claude', 'cursor'):
             for skill in ('sdlc-300-task', 'sdlc-500-conv'):
                 with self.subTest(host=host, skill=skill):
@@ -670,6 +682,7 @@ class RefineChangesTests(unittest.TestCase):
                     self.assertIn('/scripts/python/task_ids.py', text)
                     self.assertIn('`high_water`', text)
                     self.assertIn('`next_id`', text)
+                    self.assertIn(zero_condition, text)
 
 
 if __name__ == '__main__':

@@ -259,7 +259,12 @@ def parse_json(content: str | bytes):
                 raise DuplicateJSONKey('Duplicate JSON key: ' + key)
             result[key] = value
         return result
-    return json.loads(content, object_pairs_hook=unique)
+
+    def reject_constant(value):
+        # Reject non-JSON literals, not valid exponents such as 1e309.
+        raise ValueError('Invalid JSON number: ' + value)
+
+    return json.loads(content, object_pairs_hook=unique, parse_constant=reject_constant)
 
 
 def parse_object(content: str | bytes) -> dict:

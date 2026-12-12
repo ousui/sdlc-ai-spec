@@ -48,7 +48,7 @@ INIT 或准备过程停止后若遗留锁，以选定项目使用 `sdlc_store.py
 python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/task_ids.py" --project "${SDLC_PROJECT_ROOT:?}" --feature '<resolved-feature-directory>'
 ```
 
-按 `high_water`（CONV 的 `M`）从 `next_id` 分配，无历史从 `T001` 开始。保留有效义务编号，不复用退役编号。移除编号后事务维护 `tasks.md` 同目录的 `.task-ids.json`，即使删除任务文件仍保留。重新生成、应用和恢复均保留该记录，禁止重置或删除，不可读时停止分配。
+新增编号始终从返回的 `next_id` 开始，即使没有历史文件。仅当 `high_water == 0` 时才从 `T001` 开始。CONV 用 `high_water` 作为 `M`。保留有效义务编号，不复用退役编号。移除编号后事务维护 `tasks.md` 同目录的 `.task-ids.json`，即使删除任务文件仍保留。重新生成、应用和恢复均保留该记录，禁止重置或删除，不可读时停止分配。
 
 仅对新准备的 `specs/<feature>/tasks.md` 单文件编辑，可在 `prepare` 后用下列工具生成完整候选。标准输入传 JSON，`sha256` 取自审阅的原始字节，禁止补取新摘要。复核后仍走原 `apply`。格式不适用时按原流程审查完整候选，出错或漂移先停下核对。
 

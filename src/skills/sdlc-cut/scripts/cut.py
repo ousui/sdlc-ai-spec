@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import datetime as dt
 import fcntl
@@ -398,8 +399,10 @@ def existing_feature_ops(project: Path, source_rel: str) -> list[tuple[Path, dic
 
 def is_source_notice(path: Path) -> bool:
     # A successor's cut.md starts with sdlc-cut-origin, so it can itself be split.
-    return (path.name.startswith("cut") and path.suffix == ".md" and path.is_file()
-            and raw_file(path).startswith(b"<!-- sdlc-cut-source "))
+    # Recognize a BOM for discovery only. Marker and digest checks use the original bytes.
+    prefix = b"<!-- sdlc-cut-source "
+    return (path.name.casefold().startswith("cut") and path.suffix.casefold() == ".md" and path.is_file()
+            and raw_file(path).startswith((prefix, codecs.BOM_UTF8 + prefix)))
 
 
 def imported_operation(project: Path, source: Path) -> dict[str, Any] | None:
@@ -420,9 +423,12 @@ def imported_operation(project: Path, source: Path) -> dict[str, Any] | None:
     check(receipt and receipt.get("applied_at"), error)
     inspect_receipt(operation, record, receipt, original)
     notice = notices[0]
+    # Import preserves an existing local spelling. Verify both spellings name the same file.
+    expected = within(project, record["source_notice"]["path"], "source_notice.path")
+    check(expected.parent == source and expected.name.casefold() == notice.name.casefold()
+          and expected.is_file() and expected.samefile(notice), error)
     check_marker(notice, marker(record, None, operation, original))
-    check(record["source_notice"]["path"] == notice.relative_to(project).as_posix()
-          and record["source_notice"]["sha256"] == file_digest(notice), error)
+    check(record["source_notice"]["sha256"] == file_digest(notice), error)
     return {"command": "inspect", "status": "already_applied", "operation_directory": str(operation),
             "targets": record["targets"], "errors": [], "limitations": [
                 "已按权威库原回执核实拆分；未核验当前副本后继材料的完整性"]}

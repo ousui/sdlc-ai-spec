@@ -20,6 +20,10 @@ import sys
 import tempfile
 import uuid
 
+# Explicit package sibling import also works with Python isolated mode (-I).
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sdlc_store import parse_object
+
 LAYOUT = 1
 ALLOWED = {'memory', 'specs', 'templates', 'cuts', 'feature.json', 'init-options.json',
            '.gitignore', 'README.md', 'store.json', 'workspaces', 'transactions', '.write-lock', '.init-pending.json'}
@@ -37,20 +41,11 @@ def display_path(path: Path, project: Path) -> str:
 
 
 def read_json(path: Path, original: bytes | None = None) -> dict:
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError(f'Duplicate JSON key in {path.name}: {key}')
-            result[key] = value
-        return result
-    def reject_constant(value):
-        raise ValueError(f'Invalid JSON number in {path.name}: {value}')
     text = (path.read_bytes() if original is None else original).decode('utf-8')
-    value = json.loads(text, object_pairs_hook=unique, parse_constant=reject_constant)
-    if not isinstance(value, dict):
-        raise ValueError(f'{path} must contain a JSON object')
-    return value
+    try:
+        return parse_object(text)
+    except ValueError as error:
+        raise ValueError(f'{path.name}: {error}') from error
 
 
 def complete_options(original: bytes | None, options: dict, defaults: dict) -> bytes:
@@ -468,9 +463,7 @@ def initialize(plugin: Path, project: Path, numbering: str | None = None,
 
 
 def initialize_selected(args) -> dict:
-    # Explicit package sibling import also works with Python isolated mode (-I).
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from sdlc_store import resolve, validate_state, write_lock, KNOWLEDGE, parse_object, json_bytes, safe, document_path
+    from sdlc_store import resolve, validate_state, write_lock, KNOWLEDGE, json_bytes, safe, document_path
     from store_changes import source_snapshot, source_files, MAX_FILE, MAX_TOTAL
     import base64
     plugin = Path(__file__).resolve().parents[2]

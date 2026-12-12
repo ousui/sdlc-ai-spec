@@ -212,6 +212,10 @@ def meaningful_lines(text: str):
     for number, raw in enumerate(text.splitlines(), 1):
         line = raw.expandtabs(4)
         indent = len(line) - len(line.lstrip(' '))
+        # A list fence ends with its containing item. Reprocess the first
+        # nonblank line outside that item, including a sibling task.
+        if fence is not None and indent < fence[2] and line.strip():
+            fence = None
         if fence is not None:
             char, length, base = fence
             close = re.match(r'^ {0,3}(' + re.escape(char) + r'{'+str(length)+r',})\s*$', line[base:])

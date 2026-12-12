@@ -50,7 +50,7 @@ INIT 或准备过程停止后若遗留锁，以选定项目使用 `sdlc_store.py
 python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/task_ids.py" --project "${SDLC_PROJECT_ROOT:?}" --feature '<resolved-feature-directory>'
 ```
 
-按 `high_water`（CONV 的 `M`）从 `next_id` 分配，无历史从 `T001` 开始。保留有效义务编号，不复用退役编号。移除编号后事务维护 `tasks.md` 同目录的 `.task-ids.json`，即使删除任务文件仍保留。重新生成、应用和恢复均保留该记录，禁止重置或删除，不可读时停止分配。
+新增编号始终从返回的 `next_id` 开始，即使没有历史文件。仅当 `high_water == 0` 时才从 `T001` 开始。CONV 用 `high_water` 作为 `M`。保留有效义务编号，不复用退役编号。移除编号后事务维护 `tasks.md` 同目录的 `.task-ids.json`，即使删除任务文件仍保留。重新生成、应用和恢复均保留该记录，禁止重置或删除，不可读时停止分配。
 
 <!-- SDLC-BINDING tasks -->
 直接复用本次完整的 `TASKS_TEMPLATE_CONTENT`（含项目覆盖），仅按原流程在缺字段时读取 `TASKS_TEMPLATE`。截断须重取完整输出。

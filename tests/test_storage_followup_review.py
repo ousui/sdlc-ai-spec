@@ -35,6 +35,58 @@ class EditInventoryTests(unittest.TestCase):
         self.feature.mkdir(parents=True)
         (self.feature / 'spec.md').write_text('before')
 
+    def test_init_edit_and_status_agree_on_nested_json_numbers(self):
+        from project_status import collect_status
+
+        name = 'init-options.json'
+        config = self.state / name
+        (self.feature / 'plan.md').write_text('Plan')
+        (self.feature / 'tasks.md').write_text('- [ ] T001 Work\n')
+
+        def status():
+            return collect_status(storage.PACKAGE, project=str(self.project), feature=str(self.feature), environ={})
+
+        def candidate(text):
+            plan = storage.changes.prepare(self.project, 'edit', [], [], [name])
+            Path(plan['proposal']).write_text(json.dumps({name: {'action': 'replace', 'text': text}}))
+            return Path(plan['transaction'])
+
+        for token in ('NaN', 'Infinity', '-Infinity'):
+            text = '{"custom":{"values":[' + token + ']}}'
+            config.write_text(text)
+            before = snapshot(self.state)
+            with self.subTest(token=token, operation='init'):
+                with self.assertRaisesRegex(ValueError, 'Invalid JSON number'):
+                    initializer.initialize(storage.PACKAGE, self.project)
+                self.assertEqual(snapshot(self.state), before)
+            with self.subTest(token=token, operation='status'):
+                report = status()
+                self.assertEqual(report['status'], 'partial')
+                self.assertEqual(report['initialization']['file']['state'], 'invalid_json')
+                self.assertIn('initialization_record_unavailable', [w['code'] for w in report['warnings']])
+                self.assertEqual(report['tasks']['unchecked'], 1)
+                self.assertEqual(report['suggestions'], [])
+                self.assertEqual(snapshot(self.state), before)
+            with self.subTest(token=token, operation='prepare'):
+                with self.assertRaisesRegex(ValueError, 'Invalid JSON number'):
+                    storage.changes.prepare(self.project, 'edit', [], [], ['specs/001-one/spec.md'])
+                self.assertEqual(snapshot(self.state), before)
+            with self.subTest(token=token, operation='apply'):
+                config.write_text('{}')
+                folder = candidate(text)
+                before = snapshot(self.state)
+                with self.assertRaisesRegex(ValueError, 'Invalid JSON number'):
+                    storage.changes.apply(self.project, folder)
+                self.assertEqual(snapshot(self.state), before)
+
+        # Valid JSON exponents can exceed the range of a Python float.
+        valid = '{"custom":{"values":[1e309,-2.5E-6,"NaN","Infinity","-Infinity"]}}'
+        self.assertEqual(storage.changes.apply(self.project, candidate(valid))['status'], 'applied')
+        self.assertEqual(config.read_text(), valid)
+        self.assertEqual(status()['status'], 'ok')
+        initializer.initialize(storage.PACKAGE, self.project)
+        self.assertIn(valid[1:-1], config.read_text())
+
     def test_history_enumeration_budget_per_edit(self):
         # Count only visits to the pre-existing transaction directories. Other
         # filesystem probes vary with OS and volume lookup rules.

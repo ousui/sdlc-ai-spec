@@ -149,9 +149,11 @@ class CutContractTests(unittest.TestCase):
         return op
 
     def make_feature(self, with_tasks=False, observe_code=(), task_suffix="", checklist_text=None,
-                     binary_attachment=None):
+                     binary_attachment=None, existing_cut=None):
         source = self.project / ".sdlc/specs/002-demo"
         source.mkdir(parents=True)
+        if existing_cut is not None:
+            write(source / "CUT.MD", existing_cut)
         write(source / "spec.md", "# 服务范围\nFR-001 明细查询。\nFR-002 汇总。\nSC-001 整体一致性。\n")
         write(self.project / ".sdlc/feature.json", '{"feature_directory":".sdlc/specs/002-demo"}\n')
         if binary_attachment is not None:
@@ -389,21 +391,35 @@ class CutContractTests(unittest.TestCase):
         self.assertEqual(invoke(*args)[1]["status"], "applied")
         self.assertEqual(invoke(*args)[1]["status"], "already_applied")
 
-    def test_imported_source_notice_links_to_completed_operation_or_stops(self):
+    def _publish_and_link(self):
         self._git_base()
         op = self.make_feature()
         sha = self._validated_sha(op)
         self.assertEqual(invoke("apply", "--operation", op, "--expected-plan-sha", sha)[0], 0)
         other = self.project.parent / "linked"
         self._git("worktree", "add", "-q", "--detach", str(other))
+        return op, other
+
+    def test_imported_source_notice_links_to_completed_operation_or_stops(self):
+        op, other = self._publish_and_link()
         init = ROOT / "dist/scripts/python/init_project.py"
         result = subprocess.run([sys.executable, "-I", "-B", str(init), "--project", str(other), "--json",
                                  "--mode", "local", "--feature", "002-demo", "--feature", "003-a",
                                  "--feature", "004-b"], cwd=other, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((other / ".sdlc/specs/002-demo/cut.md").is_file())
+        notice = other / ".sdlc/specs/002-demo/cut.md"
         args = ("inspect", "--project", other, "--kind", "feature", "--source", ".sdlc/specs/002-demo",
                 "--workspace", ".sdlc/cuts/cut-again")
+        original = notice.read_bytes()
+        with_bom = b"\xef\xbb\xbf" + original
+        notice.write_bytes(with_bom)
+        code, result = invoke(*args)
+        self.assertEqual(code, 3, result)
+        self.assertIn("归属标记不符", result["errors"][0])
+        self.assertFalse((other / ".sdlc/cuts/cut-again").exists())
+        self.assertEqual(notice.read_bytes(), with_bom)
+
+        notice.write_bytes(original)
         code, result = invoke(*args)
         self.assertEqual((code, result["status"]), (0, "already_applied"), result)
         self.assertEqual([x["directory"] for x in result["targets"]], [".sdlc/specs/003-a", ".sdlc/specs/004-b"])
@@ -411,6 +427,73 @@ class CutContractTests(unittest.TestCase):
         code, result = invoke(*args)
         self.assertEqual(code, 3, result)
         self.assertFalse((other / ".sdlc/cuts/cut-again").exists())
+
+    def test_imported_notice_with_preserved_case_requires_same_file_and_digest(self):
+        import store_changes
+        op, other = self._publish_and_link()
+        init = ROOT / "dist/scripts/python/init_project.py"
+        subprocess.run([sys.executable, "-I", "-B", str(init), "--project", str(other), "--json",
+                        "--mode", "local", "--seed", "none"], cwd=other, capture_output=True, check=True)
+        name = "specs/002-demo/cut.md"
+        expected = other / ".sdlc" / name
+        existing = expected.with_name("CUT.MD")
+        write(existing, "# 本地原稿\n")
+        alias = expected.exists()
+        plan = store_changes.prepare(other, "import", [], ["002-demo"], [])
+        proposal = Path(plan["proposal"])
+        choices = json.loads(proposal.read_text())
+        choices[name] = {"action": "copy", "source": str(self.project / ".sdlc")}
+        proposal.write_text(json.dumps(choices))
+        store_changes.apply(other, Path(plan["transaction"]))
+        self.assertEqual(expected.read_bytes(), (self.project / ".sdlc" / name).read_bytes())
+        self.assertIn("CUT.MD", os.listdir(expected.parent))
+        args = ("inspect", "--project", other, "--kind", "feature", "--source", ".sdlc/specs/002-demo",
+                "--workspace", ".sdlc/cuts/cut-again")
+        if alias:
+            self.assertTrue(expected.samefile(existing))
+            code, result = invoke(*args)
+            self.assertEqual((code, result["status"]), (0, "already_applied"), result)
+            self.assertEqual(result["operation_directory"], str(op))
+            existing.write_bytes(existing.read_bytes() + b"changed")
+        else:
+            # On a case-sensitive volume, the other spelling cannot prove identity.
+            self.assertEqual(existing.read_text(), "# 本地原稿\n")
+            expected.rename(expected.with_name("CuT.Md"))
+        self.assertEqual(invoke(*args)[0], 3)
+        self.assertFalse((other / ".sdlc/cuts/cut-again").exists())
+
+    def test_mixed_case_notice_blocks_legacy_preview_but_user_document_does_not(self):
+        op = self.make_feature(existing_cut="# 普通用户材料\n")
+        self._validated_sha(op)
+        record = self._record(op)
+        # A preview from an older CUT may already include a previous source notice.
+        name = ".sdlc/specs/002-demo/CuT-old.MD"
+        marker = '<!-- sdlc-cut-source {"operation_id":"old","operation_directory":".sdlc/cuts/old"} -->\n'
+        entry = {"id": "S099", "path": name, "input_id": None, "snapshot_path": None,
+                 "handling": "history", "reason": "旧版预览已记录此来源文件"}
+        record["source_files"].append(entry)
+        for prefix in ("", "\ufeff"):
+            write(self.project / name, prefix + marker)
+            entry["sha256"] = CUT.file_digest(self.project / name)
+            self._save(op, record)
+            for command in ("validate", "apply"):
+                with self.subTest(bom=bool(prefix), command=command):
+                    extra = ("--expected-plan-sha", CUT.plan_manifest(op)[0]) if command == "apply" else ()
+                    code, result = invoke(command, "--operation", op, *extra)
+                    self.assertEqual(code, 3, result)
+                    self.assertIn("来源已有拆分说明", result["errors"][0])
+                    if command == "apply":
+                        self.assertEqual(result["status"], "not_applied")
+                    self.assertFalse((op / "receipt.json").exists())
+                    self.assertFalse((self.project / ".sdlc/specs/003-a").exists())
+        self.assertEqual((self.project / ".sdlc/specs/002-demo/CUT.MD").read_text(), "# 普通用户材料\n")
+
+    def test_bom_does_not_turn_successor_or_user_notes_into_source_notices(self):
+        path = self.project / "cut.md"
+        for body in ('<!-- sdlc-cut-origin {"target":"A"} -->\n', "# 普通用户材料\n"):
+            with self.subTest(body=body):
+                write(path, "\ufeff" + body)
+                self.assertFalse(CUT.is_source_notice(path))
 
     def test_incomplete_source_enumeration_refuses_preview_validation_and_publication(self):
         op = self.make_feature()

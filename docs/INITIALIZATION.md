@@ -81,7 +81,8 @@ INIT 不新建需求或 `feature.json`；明确选择导入时可以复制已有
 `init-options.json` 只补缺失 key；已有值和未知配置 key 不会被静默替换。如果显式指定的
 编号策略与已有配置冲突，初始化会停止，而不是重新配置项目。
 补缺只向校验通过的 JSON 对象追加缺失成员，保留已有数字的原文，包括长小数和指数。
-遇到非 JSON 数字 `NaN`、`Infinity` 或 `-Infinity` 时停止，保留原文件。
+即使在嵌套自定义字段中，INIT 和普通编辑也拒绝非 JSON 数字 `NaN`、`Infinity` 和 `-Infinity`，
+保留原文件。STATUS 将这类配置标为 `invalid_json`。带引号的同名字符串和合法指数写法仍可使用。
 配置候选与普通读取保持相同校验：`feature_numbering` 优先，其缺失时兼容
 `branch_numbering`，两者均缺失时默认 `sequential`。显式非法的现代字段不能由旧值替代；
 非法候选在发布前拒绝，保留原配置和 prepared 事务。

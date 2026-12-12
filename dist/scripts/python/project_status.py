@@ -18,7 +18,8 @@ import stat
 import sys
 from typing import Mapping
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sdlc_store import resolve as resolve_store, feature_path as store_feature_path
+from sdlc_store import (DuplicateJSONKey, parse_json, resolve as resolve_store,
+                        feature_path as store_feature_path, validate_options)
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ENTRIES = 200
@@ -68,14 +69,14 @@ class Reader:
             info['state'] = 'invalid_path'
         return info
 
-    def raw(self, path: Path, *, resource: bool = False) -> tuple[dict, bytes | None]:
+    def raw(self, path: Path, *, resource: bool = False, max_bytes: int = MAX_BYTES) -> tuple[dict, bytes | None]:
         """Read stable raw bytes once so byte identity is not reconstructed from text."""
         info = self.inspect(path, resource=resource)
         if info['state'] not in ('present', 'empty'):
             if info['state'] == 'directory':
                 info['state'] = 'wrong_type'
             return info, None
-        if info['bytes'] > MAX_BYTES:
+        if info['bytes'] > max_bytes:
             info['state'] = 'too_large'
             return info, None
         try:
@@ -88,9 +89,9 @@ class Reader:
                 if not stat.S_ISREG(before.st_mode):
                     info['state'] = 'unsupported_type'
                     return info, None
-                data = stream.read(MAX_BYTES + 1)
+                data = stream.read(max_bytes + 1)
                 after = os.fstat(stream.fileno())
-            if len(data) > MAX_BYTES:
+            if len(data) > max_bytes:
                 info['state'] = 'too_large'
                 return info, None
             if (_signature(before) != self.observed[path] or
@@ -123,11 +124,14 @@ class Reader:
         if text is None:
             return info, None
         try:
-            data = json.loads(text)
+            data = parse_json(text)
             if not isinstance(data, dict):
                 info['state'] = 'invalid_json_type'
                 return info, None
             return info, data
+        except DuplicateJSONKey:
+            info['state'] = 'duplicate_json_key'
+            return info, None
         except (ValueError, RecursionError):
             info['state'] = 'invalid_json'
             return info, None
@@ -135,6 +139,8 @@ class Reader:
     def entries(self, path: Path) -> tuple[dict, list[Path]]:
         info = self.inspect(path)
         if info['state'] != 'directory':
+            if info['state'] in ('present', 'empty'):
+                info['state'] = 'wrong_type'
             return info, []
         paths = []
         try:
@@ -201,7 +207,7 @@ def meaningful_lines(text: str):
     example_level = None
     list_indents = []
     example_title = re.compile(
-        r'^(?:parallel\s+examples?|usage\s+examples?|examples?|示例|用法示例|并行示例)'
+        r'^(?:\d+[.)]\s*)?(?:parallel\s+examples?|usage\s+examples?|examples?|示例|用法示例|并行示例)'
         r'(?:\s*[:：].*|\s*[（(].*[)）])?$', re.I)
     for number, raw in enumerate(text.splitlines(), 1):
         line = raw.expandtabs(4)
@@ -239,7 +245,8 @@ def meaningful_lines(text: str):
             if example_level is not None and level <= example_level:
                 example_level = None
             title = re.sub(r'\s+#+\s*$', '', heading[2]).strip()
-            if example_title.fullmatch(title):
+            # A nested example cannot shorten its enclosing example section.
+            if example_level is None and example_title.fullmatch(title):
                 example_level = level
         marker = re.match(r'^( *)(?:[-+*]|\d+[.)])( {1,4})(?=\S)', line)
         if marker:
@@ -248,28 +255,43 @@ def meaningful_lines(text: str):
             yield number, line
 
 
-def checkbox_counts(text: str, *, tasks: bool, limit: int = 5) -> dict:
-    items, seen, duplicates, unrecognized = [], set(), set(), 0
+def checkboxes(text: str):
+    """Yield physical line, checked state, visible label and original task ID."""
     for number, line in meaningful_lines(text):
-        match = re.match(r'^ *(?:[-+*]|\d+[.)])\s+\[([ xX])\]\s+(.+?)\s*$', line)
+        match = re.match(r'^ *(?:[-+*]|\d+[.)])\s+\[([ xX])\]\s+(.*)$', line)
         if not match:
             continue
-        label = match[2]
-        task = re.match(r'(T\d{3,})\s+(.+)', label)
-        if tasks and not task:
+        label = match[2].rstrip()
+        task = re.match(r'(T\d{3,})\s+\S', label)
+        yield number, match[1].lower() == 'x', label, task[1] if task else None
+
+
+def checkbox_counts(text: str, *, tasks: bool, limit: int = 5) -> dict:
+    pending, seen, duplicates = [], {}, set()
+    total = done = unrecognized = 0
+    for number, checked, label, task_id in checkboxes(text):
+        if tasks and not task_id:
             unrecognized += 1
             continue
-        key = task[1] if tasks else None
+        key = task_id if tasks else None
         if key:
-            if key in seen:
-                duplicates.add(key)
-            seen.add(key)
-        items.append({'id': key, 'line': number, 'checked': match[1].lower() == 'x', 'text': label[:240]})
-    done = sum(item['checked'] for item in items)
-    return {'total': len(items), 'checked': done, 'unchecked': len(items) - done,
-            'reliable': bool(items) and not duplicates and not unrecognized,
+            try:
+                value = int(key[1:])
+            except ValueError:
+                unrecognized += 1
+                continue
+            if value in seen:
+                duplicates.update((seen[value], key))
+            seen[value] = key
+        total += 1
+        if checked:
+            done += 1
+        elif len(pending) < limit:
+            pending.append({'id': key, 'line': number, 'checked': False, 'text': label[:240]})
+    return {'total': total, 'checked': done, 'unchecked': total - done,
+            'reliable': bool(total) and not duplicates and not unrecognized,
             'duplicate_ids': sorted(duplicates), 'unrecognized_checkboxes': unrecognized,
-            'pending': [item for item in items if not item['checked']][:limit],
+            'pending': pending,
             'meaning': 'recognized_task_checkboxes' if tasks else 'checklist_checkboxes'}
 
 
@@ -278,26 +300,13 @@ SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 
 def _provenance_record(reader: Reader, path: Path) -> tuple[dict, dict | None, str]:
     """Read the optional generation baseline as data; never follow its source."""
-    info, text = reader.text(path)
+    info, data = reader.object(path)
     if info['state'] == 'missing':
         return info, None, 'missing'
-    if text is None:
+    if info['state'] in ('invalid_json', 'invalid_json_type', 'duplicate_json_key'):
+        return info, None, 'invalid'
+    if data is None:
         return info, None, 'unreadable'
-    try:
-        def unique(pairs):
-            result = {}
-            for key, value in pairs:
-                if key in result:
-                    raise ValueError('duplicate key: ' + key)
-                result[key] = value
-            return result
-        data = json.loads(text, object_pairs_hook=unique)
-    except (ValueError, RecursionError):
-        info['state'] = 'invalid_json'
-        return info, None, 'invalid'
-    if not isinstance(data, dict):
-        info['state'] = 'invalid_json_type'
-        return info, None, 'invalid'
     digest, source = data.get('sha256'), data.get('source')
     if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest.lower()):
         info['state'] = 'invalid_provenance'
@@ -330,13 +339,15 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
 
     def warn(code: str, info: dict):
         report['warnings'].append({'code': code, 'path': info.get('path'), 'state': info.get('state')})
-        if report['status'] == 'ok':
+        if report['status'] in ('ok', 'no_active_feature'):
             report['status'] = 'partial'
 
     def abnormal(info: dict, *, missing_ok: bool = True):
         allowed = ('present', 'empty', 'directory', 'missing') if missing_ok else ('present', 'directory')
-        if info['state'] not in allowed or info.get('truncated'):
+        if info['state'] not in allowed:
             warn('file_observation_incomplete', info)
+        if info.get('truncated'):
+            warn('directory_truncated', info)
 
     try:
         upstream_info, upstream = reader.object(reader.plugin / 'UPSTREAM.json', resource=True)
@@ -347,7 +358,6 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
             'upstream_version': (upstream or {}).get('version'), 'upstream_sha': (upstream or {}).get('commit'),
             'build_id': (build or {}).get('build_id')}
         project_source = 'argument' if project is not None else 'SDLC_INIT_DIR' if env.get('SDLC_INIT_DIR') else 'cwd_search'
-        chosen = project if project is not None else env.get('SDLC_INIT_DIR') or None
         binding = resolve_store(project, plugin=reader.plugin, missing=True, cwd=cwd, env=env, observe=True)
         root = Path(binding['PROJECT_ROOT'])
         report['binding'] = binding
@@ -369,10 +379,20 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
             report['status'] = 'error'
             warn('invalid_project_state', state_info)
             return report
+        pending_path = state / '.init-pending.json'
+        pending = os.path.lexists(pending_path)
+        if pending:
+            warn('initialization_pending', {'path': str(pending_path), 'state': 'pending'})
         options_info, options = reader.object(state / 'init-options.json')
         if options is None:
             warn('initialization_record_unavailable', options_info)
-        report['initialization'] = {'file': options_info, 'recorded_plugin_version': (options or {}).get('sdlc_version'),
+        else:
+            try:
+                validate_options(options)
+            except ValueError:
+                warn('invalid_init_options', options_info)
+        report['initialization'] = {'file': options_info, 'pending': pending,
+            'recorded_plugin_version': (options or {}).get('sdlc_version'),
             'recorded_upstream_version': (options or {}).get('speckit_version'),
             'meaning': 'historical_record_not_current_plugin_version'}
         constitution_path = state / 'memory/constitution.md'
@@ -412,6 +432,7 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
             chosen_feature = (persisted or {}).get('feature_directory')
         report['selection'] = {'source': feature_source, 'record': persisted_info, 'label': env.get('SDLC_FEATURE') or None,
                                'persisted': False, 'path': None}
+        plan_available = False
         if chosen_feature is not None:
             selected = store_feature_path(binding, chosen_feature, observe=True)
             feature_info = reader.inspect(selected)
@@ -425,7 +446,10 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
                     abnormal(info)
                     info['kind'] = name
                     report['artifacts'].append(info)
-                    if name == 'tasks.md':
+                    if name == 'plan.md':
+                        # Match IMPL's -s check, including nonzero whitespace-only files.
+                        plan_available = content is not None and info['bytes'] > 0
+                    elif name == 'tasks.md':
                         report['tasks'] = dict(info, total=None, checked=None, unchecked=None, reliable=False, pending=[])
                         if content is not None:
                             report['tasks'].update(checkbox_counts(content, tasks=True))
@@ -433,10 +457,10 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
                                 report['warnings'].append({'code': 'task_format_not_fully_known', 'path': info['path'], 'state': info['state']})
                 for name in ('contracts', 'checklists'):
                     info, children = reader.entries(selected / name)
-                    abnormal(info)
                     info['kind'] = name
                     info['entries'] = [reader.inspect(path) for path in children[:limit]]
                     info['truncated'] = bool(info.get('truncated') or len(children) > limit)
+                    abnormal(info)
                     report['artifacts'].append(info)
                     if name == 'checklists':
                         for path in children[:limit]:
@@ -448,9 +472,6 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
                             if content is not None:
                                 item.update(checkbox_counts(content, tasks=False))
                             report['checklists'].append(item)
-                task_facts = report['tasks'] or {}
-                if task_facts.get('unchecked') and task_facts.get('reliable'):
-                    report['suggestions'] = [{'skill': 'sdlc-400-impl', 'reason': 'tasks.md 中有未勾选任务；未评估实现和测试。'}]
         else:
             if persisted is not None:
                 warn('active_selection_field_missing', persisted_info)
@@ -459,7 +480,6 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
                 report['status'] = 'no_active_feature'
         if list_features:
             info, children = reader.entries(state / 'specs')
-            abnormal(info)
             report['feature_list'] = dict(info, scope='default_specs_directory_only')
             for path in children:
                 item = reader.inspect(path)
@@ -469,11 +489,25 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
                 elif item['state'] != 'present':
                     abnormal(item)
             report['feature_list']['truncated'] = bool(info.get('truncated') or len(report['features']) > limit)
+            abnormal(report['feature_list'])
             report['features'] = report['features'][:limit]
         changes = reader.changed()
+        # Reader tracks signatures only for paths which existed when inspected.
+        for path, info in ((constitution_path, constitution), (provenance_path, provenance_info)):
+            if info['state'] == 'missing' and os.path.lexists(path):
+                changes.append(str(path))
         if changes:
             report['status'] = 'partial' if report['status'] != 'error' else 'error'
             report['warnings'].append({'code': 'snapshot_changed', 'paths': changes})
+            if str(constitution_path) in changes:
+                constitution.update(state='changed_during_read', placeholder_observation='unknown')
+                constitution['generation']['content_relation'] = 'unknown'
+            if str(provenance_path) in changes:
+                provenance_info['state'] = 'changed_during_read'
+                constitution['generation'].update(record_state='unreadable', source=None, content_relation='unknown')
+        task_facts = report['tasks'] or {}
+        if report['status'] == 'ok' and plan_available and task_facts.get('unchecked') and task_facts.get('reliable'):
+            report['suggestions'] = [{'skill': 'sdlc-400-impl', 'reason': 'tasks.md 中有未勾选任务；未评估实现和测试。'}]
     except (OSError, RuntimeError, ValueError) as error:
         report['status'] = 'error'
         report['warnings'].append({'code': 'invalid_context', 'message': str(error)})
@@ -497,9 +531,16 @@ def markdown(report: dict) -> str:
                    'unreadable':'不可读', 'broken_link':'断链', 'blocked_plugin_path':'拒绝插件资源路径',
                    'wrong_type':'文件类型错误', 'invalid_encoding':'编码错误', 'too_large':'超过读取上限',
                    'changed_during_read':'读取期间变动', 'unsupported_type':'不支持的文件类型'}
+    if report.get('initialization', {}).get('pending'):
+        lines += ['初始化尚未完成。以下仅列出目前可读取的文件事实。', '']
+    if report['selection'].get('record', {}).get('state') == 'duplicate_json_key':
+        lines += ['当前需求记录含重复 JSON 键，无法采用已保存的选择。', '']
     lines += ['| 产物 | 文件状态 | 路径 |', '|---|---|---|']
     for item in report['artifacts']:
-        lines.append('| ' + ' | '.join(cell(value) for value in (item.get('kind'), file_labels.get(item['state'], item['state']), item['path'])) + ' |')
+        state_label = file_labels.get(item['state'], item['state'])
+        if item.get('truncated'):
+            state_label += '（已截断，仅显示部分条目）'
+        lines.append('| ' + ' | '.join(cell(value) for value in (item.get('kind'), state_label, item['path'])) + ' |')
     constitution = next((item for item in report['artifacts'] if item.get('kind') == 'constitution'), None)
     if constitution:
         generation = constitution.get('generation', {})
@@ -521,6 +562,9 @@ def markdown(report: dict) -> str:
         lines += ['', '任务勾选（仅识别到的任务行）：' + cell(tasks.get('checked')) + '/' + cell(tasks.get('total'))]
         if not tasks.get('reliable'):
             lines.append('任务统计不足以推断整体完成度；检查文件格式、重复编号或读取警告。')
+        if tasks.get('duplicate_ids'):
+            examples = '、'.join(cell(key) for key in tasks['duplicate_ids'][:5])
+            lines.append(f'检测到重复任务编号，包含 {examples}。')
         lines += [f"- {cell(item['text'])}（{cell(tasks['path'])}:{item['line']}）" for item in tasks.get('pending', [])]
     for item in report['checklists']:
         lines += ['', '清单：' + cell(item['path']) + '；已勾选 ' + cell(item['checked']) + '/' + cell(item['total'])]

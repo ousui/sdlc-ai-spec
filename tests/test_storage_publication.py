@@ -1,9 +1,12 @@
 """Recovery only reverts files whose successful publication is recorded."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+from threading import Event
 import unittest
 from unittest import mock
 
@@ -48,6 +51,103 @@ class PublicationTests(unittest.TestCase):
     def manifest(self, plan):
         path = Path(plan['transaction']) / 'manifest.json'
         return path, json.loads(path.read_text())
+
+    def test_recovery_cannot_undo_a_writer_that_finished_after_the_initial_read(self):
+        project, target, plan = self.plan('edit', existing=True)
+        folder = Path(plan['transaction'])
+        path, _ = self.manifest(plan)
+        changes = storage.changes
+        atomic, release = changes.atomic, changes.release_stale_lock
+        publishing, recovering, committed = Event(), Event(), Event()
+
+        def pause_writer(location, data):
+            if location == path and json.loads(data)['status'] == 'applied':
+                publishing.set()
+                self.assertTrue(recovering.wait(30))
+            return atomic(location, data)
+
+        def pause_recovery(state):
+            recovering.set()
+            self.assertTrue(committed.wait(30))
+            return release(state)
+
+        with mock.patch.object(changes, 'atomic', pause_writer), \
+                mock.patch.object(changes, 'release_stale_lock', pause_recovery), \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            writer = pool.submit(changes.apply, project, folder)
+            self.assertTrue(publishing.wait(30))
+            recovery = pool.submit(changes.recover, project, folder)
+            try:
+                self.assertEqual(writer.result(timeout=40)['status'], 'applied')
+                saved = path.read_bytes()
+            finally:
+                committed.set()
+            with self.assertRaisesRegex(ValueError, 'Only interrupted'):
+                recovery.result(timeout=40)
+        self.assertEqual(target.read_bytes(), b'candidate')
+        self.assertEqual(path.read_bytes(), saved)
+
+    def test_concurrent_recovery_rechecks_the_terminal_state_inside_the_lock(self):
+        project, target, plan = self.plan('edit', existing=True)
+        self.f.apply(plan, project)
+        path, manifest = self.manifest(plan)
+        manifest['status'] = 'applying'
+        path.write_text(json.dumps(manifest))
+        changes = storage.changes
+        release = changes.release_stale_lock
+
+        def recover_first(state):
+            with mock.patch.object(changes, 'release_stale_lock', release):
+                self.assertEqual(changes.recover(project, path.parent)['status'], 'recovered')
+            return release(state)
+
+        with mock.patch.object(changes, 'release_stale_lock', recover_first):
+            result = changes.recover(project, path.parent)
+        self.assertEqual(result['status'], 'already_recovered')
+        self.assertEqual(target.read_bytes(), b'original')
+
+    def test_apply_recognizes_an_identical_call_completed_before_lock_acquisition(self):
+        project, target, plan = self.plan('edit', existing=True)
+        changes = storage.changes
+        folder = Path(plan['transaction'])
+        lock = changes.write_lock
+
+        @contextmanager
+        def apply_first(state):
+            with mock.patch.object(changes, 'write_lock', lock):
+                self.assertEqual(changes.apply(project, folder)['status'], 'applied')
+            before = target.stat()
+            with lock(state) as token:
+                yield token
+            self.assertTrue(os.path.samestat(before, target.stat()))
+
+        with mock.patch.object(changes, 'write_lock', apply_first):
+            self.assertEqual(changes.apply(project, folder)['status'], 'already_applied')
+        self.assertEqual(target.read_bytes(), b'candidate')
+
+    def test_apply_rechecks_the_reviewed_proposal_and_state_after_locking(self):
+        changes = storage.changes
+        lock = changes.write_lock
+        for change in ('proposal', 'recovered'):
+            with self.subTest(change=change):
+                project, target, plan = self.plan('edit', existing=True)
+                path, manifest = self.manifest(plan)
+
+                @contextmanager
+                def changed(state):
+                    if change == 'proposal':
+                        Path(plan['proposal']).write_text(json.dumps({
+                            target.relative_to(state).as_posix(): {'action': 'skip'}}))
+                    else:
+                        manifest['status'] = 'recovered'
+                        path.write_text(json.dumps(manifest))
+                    with lock(state) as token:
+                        yield token
+
+                with mock.patch.object(changes, 'write_lock', changed), self.assertRaises(ValueError):
+                    changes.apply(project, path.parent)
+                self.assertEqual(target.read_bytes(), b'original')
+                self.assertEqual(self.manifest(plan)[1], manifest)
 
     def concurrent(self, alias):
         if alias:

@@ -12,6 +12,7 @@ branch and current dist are never overwritten by prepare/accept.
 """
 from __future__ import annotations
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -25,7 +26,9 @@ from upstream_watch import resolve_port_paths, resolve_watch_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 IGNORED = {'.git', '.venv', '__pycache__', '.pytest_cache'}
-VERIFICATION_CONTRACT_VERSION = 1
+VERIFICATION_CONTRACT_VERSION = 2
+NOT_PERFORMED = ('native plugin installation/discovery', 'LLM workflow execution',
+                 'real project verification', 'Windows/PowerShell verification')
 REQUIRED_VERIFICATION_GROUPS = frozenset({
     'pinned_source', 'unchanged_source_command', 'source_renderer_vs_installed_cli',
     'localized_workflow_source_binding', 'migrated_skill_vs_installed_cli',
@@ -44,6 +47,10 @@ def run(*args: str, cwd: Path) -> str:
     return result.stdout.strip()
 
 
+def snapshot_digest(records: dict) -> str:
+    return hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+
+
 def source_digest(root: Path) -> str:
     """Content AND executable modes, excluding caches, Git internals and Finder files."""
     records = {}
@@ -57,7 +64,7 @@ def source_digest(root: Path) -> str:
         if path.is_file():
             records[relative.as_posix()] = [hashlib.sha256(path.read_bytes()).hexdigest(),
                                             path.stat().st_mode & 0o111]
-    return hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+    return snapshot_digest(records)
 
 
 def localization_digest(root: Path) -> str:
@@ -82,7 +89,7 @@ def frozen_localization_inputs(root: Path) -> str:
             raise ValueError('Candidate contains a symlink: ' + str(relative))
         if path.is_file():
             records[relative.as_posix()] = [hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mode & 0o111]
-    return hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+    return snapshot_digest(records)
 
 
 def refresh_localization(record_path: Path, review: Path) -> dict:
@@ -289,7 +296,58 @@ def prepare(root: Path, upstream: Path, out: Path, ref: str, *, local_revision: 
     return record
 
 
-def validate_verification_report(report: dict, actual: str, upstream_sha: str) -> None:
+def inventory(root: Path) -> dict:
+    return {p.relative_to(root).as_posix(): {'sha256': hashlib.sha256(p.read_bytes()).hexdigest(),
+                                            'mode': oct(p.stat().st_mode & 0o777)}
+            for p in sorted(root.rglob('*')) if p.is_file() and '__pycache__' not in p.parts}
+
+
+def unit_test_ids(candidate: Path) -> set[str]:
+    """Read the repository's plain unittest declarations without importing candidate code."""
+    ids = set()
+    for path in (candidate/'tests').glob('test_*.py'):
+        for cls in ast.parse(path.read_bytes(), filename=str(path)).body:
+            if isinstance(cls, ast.ClassDef) and any(ast.unparse(b) == 'unittest.TestCase' for b in cls.bases):
+                for method in cls.body:
+                    if isinstance(method, ast.FunctionDef) and method.name.startswith('test'):
+                        ids.add(f'{path.stem}.{cls.name}.{method.name}')
+    return ids
+
+
+def required_items(candidate: Path, lock: dict, distribution: dict, unit: int) -> dict[str, set[str]]:
+    """Derive expected identities from the reviewed profile, never from the report."""
+    from differential import differential_cases
+    from naming_check import EXPECTED
+    hosts = {'codex', 'claude', 'cursor'}
+    if set(lock['commands']) != set(EXPECTED) - {'init', 'status'}:
+        raise ValueError('Incomplete or unexpected upstream command inventory')
+    native = {f'{host}/{name}' for host in hosts for name in lock['commands']}
+    templates = {Path(p).name for p in lock['files'] if Path(p).parent == Path('templates')}
+    return {
+        'pinned_source': set(lock['files']) | set(lock.get('watch_files', {})),
+        'unchanged_source_command': set(lock['commands']),
+        'source_renderer_vs_installed_cli': native,
+        'localized_workflow_source_binding': native,
+        'migrated_skill_vs_installed_cli': native,
+        'template_vs_installed_cli': {f'{h}/{t}' for h in hosts for t in templates},
+        'native_manifest_documented_subset': hosts,
+        'bash_syntax': {p for p in distribution if p.endswith('.sh')},
+        'python_syntax': {p for p in distribution if p.endswith('.py')},
+        'runtime_dependency_and_inventory': hosts,
+        'localization_freshness_and_protected_spans': {'nine complete Chinese workflows'},
+        'installed_init_project_data': {'codex', 'claude', 'cursor-agent'},
+        'leaf_script_source_parity': {'check-prerequisites.sh', 'resolve-template.sh', 'setup-plan.sh'},
+        'reviewed_script_transform': {Path(p).name for p in lock['files']
+                                      if p.startswith('scripts/bash/') and p.endswith('.sh')},
+        'tool_python_syntax': {p.name for p in (candidate/'tools').glob('*.py')},
+        'reproducible_build': {'one self-contained package'},
+        'engineering_unit_tests': {f'{unit} test methods'},
+        'installed_script_differential': {f'{h}/{case}' for h in hosts for case, _, _ in differential_cases()},
+    }
+
+
+def validate_verification_report(report: dict, actual: str, upstream_sha: str, *,
+                                 candidate: Path, evidence: Path, base_sha: str) -> None:
     """Require a complete verifier contract, not merely a PASS-looking JSON fragment."""
     if not isinstance(report, dict) or report.get('verification_contract_version') != VERIFICATION_CONTRACT_VERSION:
         raise ValueError('Verification report contract is missing or unsupported')
@@ -299,13 +357,16 @@ def validate_verification_report(report: dict, actual: str, upstream_sha: str) -
     checks = report.get('checks')
     if not isinstance(checks, list) or not checks:
         raise ValueError('Missing verification checks')
-    groups = set()
+    groups = {}
     for check in checks:
         if (not isinstance(check, dict) or not isinstance(check.get('group'), str)
                 or not isinstance(check.get('item'), str) or check.get('result') != 'PASS'):
             raise ValueError('Malformed or failed verification checks')
-        groups.add(check['group'])
-    missing = sorted(REQUIRED_VERIFICATION_GROUPS - groups)
+        items = groups.setdefault(check['group'], set())
+        if check['item'] in items:
+            raise ValueError('Duplicate verification check: ' + check['group'] + '/' + check['item'])
+        items.add(check['item'])
+    missing = sorted(REQUIRED_VERIFICATION_GROUPS - groups.keys())
     if missing:
         raise ValueError('Incomplete verification report; missing groups: ' + ', '.join(missing))
     unit = report.get('unit_test_methods')
@@ -314,10 +375,45 @@ def validate_verification_report(report: dict, actual: str, upstream_sha: str) -
     if (type(unit) is not int or unit <= 0 or type(runtime) is not int or runtime != unit
             or type(differentials) is not int or differentials <= 0):
         raise ValueError('Verification report has invalid test counts')
-    if sum(c['group'] == 'installed_script_differential' for c in checks) != differentials:
+    lock = json.loads((candidate/'upstream.lock.json').read_text())
+    meta = json.loads((candidate/'plugin-metadata.json').read_text())
+    if (report.get('source_sha') != base_sha or lock['commit'] != upstream_sha
+            or report.get('product_version') != meta['version']
+            or report.get('declared_repository') != meta['repository'] or report.get('author') != meta['author']['name']):
+        raise ValueError('Verification source or product identity mismatch')
+    distribution = inventory(candidate/'dist')
+    if not distribution or report.get('distribution_inventory') != distribution:
+        raise ValueError('Verification distribution inventory differs from candidate')
+    expected = required_items(candidate, lock, distribution, unit)
+    for group in groups.keys() | expected.keys():
+        if not expected.get(group) or groups.get(group) != expected[group]:
+            raise ValueError('Incomplete or unexpected verification items: ' + group)
+    cases = expected['installed_script_differential']
+    if differentials != len(cases):
         raise ValueError('Verification differential count does not match check evidence')
-    if not isinstance(report.get('distribution_inventory'), dict) or not report['distribution_inventory']:
-        raise ValueError('Verification report is missing the distribution inventory')
+    unit_log = (evidence/'unit-tests.txt').read_bytes()
+    diff_log = (evidence/'differential-tests.json').read_bytes()
+    if (report.get('unit_log_sha256') != hashlib.sha256(unit_log).hexdigest()
+            or report.get('differential_log_sha256') != hashlib.sha256(diff_log).hexdigest()):
+        raise ValueError('Verification log digest mismatch')
+    rows = json.loads(diff_log)
+    if (not isinstance(rows, list) or len(rows) != differentials
+            or any(not isinstance(row, dict) or row.get('result') != 'PASS'
+                   or not isinstance(row.get('host'), str) or not isinstance(row.get('case'), str) for row in rows)
+            or {row['host'] + '/' + row['case'] for row in rows} != cases):
+        raise ValueError('Incomplete differential log')
+    text = unit_log.decode('utf-8')
+    # A skipped subtest is indented under the method and has its own skip event.
+    observed = re.findall(r'^(test_\w+\.\w+\.\w+) \.\.\. (?:ok$|skipped .+$|\n  \1 .+ \.\.\. skipped .+$)', text, re.M)
+    skipped = report.get('unit_test_skips')
+    footer = f'OK (skipped={skipped})' if skipped else 'OK'
+    if (len(observed) != unit or len(set(observed)) != unit or set(observed) != unit_test_ids(candidate)
+            or len(re.findall(r'^Ran \d+ tests? in ', text, re.M)) != 1
+            or re.search(r' \.\.\. (?:FAIL|ERROR|unexpected success|expected failure)$', text, re.M)
+            or type(skipped) is not int or skipped < 0
+            or skipped != len(re.findall(r' \.\.\. skipped ', text))
+            or not re.search(rf'^Ran {unit} tests? in .+s\n\n{re.escape(footer)}\s*\Z', text, re.M)):
+        raise ValueError('Incomplete unit test log or invalid counts')
     environment = report.get('environment')
     if (not isinstance(environment, dict)
             or not all(isinstance(environment.get(k), str) and environment[k] for k in ('python','platform','bash'))):
@@ -325,7 +421,8 @@ def validate_verification_report(report: dict, actual: str, upstream_sha: str) -
     if not isinstance(report.get('scope'), str) or not report['scope']:
         raise ValueError('Verification report is missing scope')
     if (not isinstance(report.get('not_performed'), list)
-            or not all(isinstance(item, str) and item for item in report['not_performed'])):
+            or not all(isinstance(item, str) and item for item in report['not_performed'])
+            or not set(NOT_PERFORMED).issubset(report['not_performed'])):
         raise ValueError('Verification report has invalid not_performed evidence')
 
 
@@ -346,7 +443,8 @@ def check_accept(record_path: Path, evidence: Path, review: Path) -> tuple[Path,
     if actual != record['candidate_digest']:
         raise ValueError('Candidate was edited; prepare again with reviewed adapter changes')
     report = json.loads(evidence.read_text())
-    validate_verification_report(report, actual, record['upstream_sha'])
+    validate_verification_report(report, actual, record['upstream_sha'], candidate=candidate,
+                                 evidence=evidence.parent, base_sha=record['base_sha'])
     approval = json.loads(review.read_text())
     required = sorted({c['path'] for c in record['changes']})
     if (approval.get('decision') != 'accept' or not approval.get('reviewer')
@@ -356,15 +454,45 @@ def check_accept(record_path: Path, evidence: Path, review: Path) -> tuple[Path,
     return candidate, record
 
 
+def checked_index_tree(candidate: Path, expected_digest: str) -> str:
+    """Check what Git will commit, including filtered bytes and executable modes."""
+    tree = run('git', 'write-tree', cwd=candidate)
+    entries = subprocess.check_output(['git', 'ls-tree', '-rz', tree], cwd=candidate, timeout=120)
+    records = {}
+    for entry in entries.split(b'\0')[:-1]:
+        header, name = entry.split(b'\t', 1)
+        mode, kind, oid = header.split()
+        path = candidate / os.fsdecode(name)
+        if kind != b'blob' or mode not in (b'100644', b'100755') or path.is_symlink() or not path.is_file():
+            raise ValueError('Unexpected staged file: ' + os.fsdecode(name))
+        data = path.read_bytes()
+        actual = hashlib.new('sha1' if len(oid) == 40 else 'sha256',
+                             b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
+        if actual != oid.decode():
+            raise ValueError('Staged bytes differ from candidate: ' + os.fsdecode(name))
+        # Git records only owner execute. Keep all local bits in the source
+        # digest, including a checkout with a restrictive umask (e.g. 0700).
+        executable = path.stat().st_mode & 0o111
+        if bool(executable & 0o100) != (mode == b'100755'):
+            raise ValueError('Staged tree executable mode differs: ' + os.fsdecode(name))
+        records[os.fsdecode(name)] = [hashlib.sha256(data).hexdigest(), executable]
+    if snapshot_digest(records) != expected_digest:
+        raise ValueError('Staged tree differs from reviewed candidate')
+    return tree
+
+
 def accept(record_path: Path, evidence: Path, review: Path, check_only: bool) -> dict:
     candidate, record = check_accept(record_path, evidence, review)
     if check_only:
         return {'status': 'ACCEPT_CHECK_PASS', 'candidate_digest': record['candidate_digest']}
     # Ordinary local Git commit; use the maintainer's configured identity.
     run('git', 'add', '-A', '--', '.', cwd=candidate)
+    tree = checked_index_tree(candidate, record['candidate_digest'])
     if run('git', 'diff', '--cached', '--name-only', cwd=candidate):
         run('git', 'commit', '-m', 'build: accept Spec Kit '+record['upstream_sha'], cwd=candidate)
     accepted = run('git', 'rev-parse', 'HEAD', cwd=candidate)
+    if run('git', 'rev-parse', accepted+'^{tree}', cwd=candidate) != tree:
+        raise ValueError('Detached commit tree changed since staging; inspect ' + accepted + ' before retrying')
     record.update(status='ACCEPTED', accepted_commit=accepted)
     record_path.write_text(json.dumps(record, indent=2)+'\n')
     return {'status': 'ACCEPTED', 'commit': accepted,

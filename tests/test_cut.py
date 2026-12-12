@@ -296,6 +296,164 @@ class CutContractTests(unittest.TestCase):
         self.assertEqual(CUT.boxes(checklist_text, False),
                          [{"line": 6, "anchor": None, "checked": False}])
 
+    def test_visible_checked_tasks_match_status_and_numbering_and_require_mapping(self):
+        import project_status
+        import task_ids
+        op = self.make_feature(with_tasks=True)
+        record = self._record(op)
+        tasks = ("- [x] T001 已完成明细基础。\n\n识别 HTML 注释起始符 `<!--`。\n"
+                 "- [x] T999 未登记的完成项\n1. [ ] T700 有序列表项\n"
+                 "\n## 代码\n\n    - [x] T800 缩进代码\n")
+        self._replace_draft(op, record, "A", "tasks.md", tasks)
+        self._save(op, record)
+        self.assertEqual([(row["line"], row["anchor"], row["checked"]) for row in CUT.boxes(tasks, True)],
+                         [(1, "T001", True), (4, "T999", True), (5, "T700", False)])
+        status = project_status.checkbox_counts(tasks, tasks=True)
+        self.assertEqual((status["total"], status["checked"]), (3, 2))
+        self.assertEqual(task_ids.identifiers(tasks.encode()), {1, 999, 700})
+        for action, extra in (("validate", []), ("apply", ["--expected-plan-sha", CUT.plan_manifest(op)[0]])):
+            code, result = invoke(action, "--operation", op, *extra)
+            self.assertEqual(code, 3, result)
+            self.assertIn("已勾选但未映射", result["errors"][0])
+        self.assertFalse((op / "receipt.json").exists())
+
+    def test_source_task_ids_with_different_padding_are_duplicates(self):
+        import project_status
+        op = self.make_feature(with_tasks=True, task_suffix="- [ ] T0001 同一编号\n")
+        source = self.project / ".sdlc/specs/002-demo/tasks.md"
+        self.assertEqual(project_status.checkbox_counts(source.read_text(), tasks=True)["duplicate_ids"],
+                         ["T0001", "T001"])
+        code, result = invoke("validate", "--operation", op)
+        self.assertEqual(code, 3, result)
+        self.assertIn("task ID 重复", result["errors"][0])
+
+    def test_successor_task_ids_with_different_padding_are_duplicates(self):
+        op = self.make_feature(with_tasks=True)
+        record = self._record(op)
+        self._replace_draft(op, record, "A", "tasks.md", "- [x] T001 已完成明细基础。\n- [ ] T0001 同一编号\n")
+        self._save(op, record)
+        code, result = invoke("apply", "--operation", op, "--expected-plan-sha", CUT.plan_manifest(op)[0])
+        self.assertEqual(code, 3, result)
+        self.assertIn("后继 A/tasks.md task ID 重复", result["errors"][0])
+        self.assertFalse((op / "receipt.json").exists())
+
+    def test_invalid_operation_name_is_rejected_before_creation_and_legacy_preview_is_preserved(self):
+        source = ".sdlc/specs/002-demo"
+        write(self.project / source / "spec.md", "# 合成来源\n")
+        args = ("inspect", "--project", self.project, "--kind", "feature", "--source", source, "--workspace")
+        invalid = self.project / ".sdlc/cuts/001-demo"
+        self.assertEqual(invoke(*args, invalid)[0], 2)
+        self.assertFalse(invalid.exists())
+        # Older versions created previews whose names could never pass validate.
+        valid = invalid.with_name("cut-replacement")
+        self.assertEqual(invoke(*args, valid)[0], 0)
+        valid.rename(invalid)
+        record = self._record(invalid)
+        record["operation_id"] = invalid.name
+        self._save(invalid, record)
+        before = (invalid / "cut.json").read_bytes()
+        code, result = invoke(*args, valid)
+        self.assertEqual((code, result["status"]), (0, "preview_created"), result)
+        self.assertEqual((invalid / "cut.json").read_bytes(), before)
+        self.assertEqual(self._record(valid)["operation_id"], valid.name)
+
+    def test_mappings_must_match_assigned_targets_and_allow_split_obligations(self):
+        op = self.make_feature(with_tasks=True)
+        record = self._record(op)
+        for item in (record["items"][4], record["items"][6]):
+            item["targets"] = ["A"]
+            self._save(op, record)
+            self.assertEqual(invoke("validate", "--operation", op)[0], 3)
+            code, result = invoke("apply", "--operation", op, "--expected-plan-sha", CUT.plan_manifest(op)[0])
+            self.assertEqual((code, result["status"]), (3, "not_applied"), result)
+            self.assertFalse((op / "receipt.json").exists())
+            item["targets"] = ["B"]
+        self._replace_draft(op, record, "A", "tasks.md", "- [x] T001 已完成明细基础。\n- [ ] T002 明细汇总接口。\n")
+        record["items"].append(dict(record["items"][4], id="I008", targets=["A"], reason="A 提供接口"))
+        record["task_mapping"][1]["destinations"].append(
+            {"target": "A", "path": "tasks.md", "anchor": "T002", "checked": False})
+        self._save(op, record)
+        self._validated_sha(op)
+
+    def test_formal_publication_shares_store_lock_then_retries_once(self):
+        import sdlc_store
+        op = self.make_feature()
+        sha = self._validated_sha(op)
+        args = ("apply", "--operation", op, "--expected-plan-sha", sha)
+        with sdlc_store.write_lock(self.project / ".sdlc"):
+            code, result = invoke(*args)
+            self.assertEqual(code, 3, result)
+            self.assertTrue(result["errors"])
+            self.assertFalse((op / "receipt.json").exists())
+            self.assertFalse((self.project / ".sdlc/specs/003-a").exists())
+        self.assertEqual(invoke(*args)[1]["status"], "applied")
+        self.assertEqual(invoke(*args)[1]["status"], "already_applied")
+
+    def test_imported_source_notice_links_to_completed_operation_or_stops(self):
+        self._git_base()
+        op = self.make_feature()
+        sha = self._validated_sha(op)
+        self.assertEqual(invoke("apply", "--operation", op, "--expected-plan-sha", sha)[0], 0)
+        other = self.project.parent / "linked"
+        self._git("worktree", "add", "-q", "--detach", str(other))
+        init = ROOT / "dist/scripts/python/init_project.py"
+        result = subprocess.run([sys.executable, "-I", "-B", str(init), "--project", str(other), "--json",
+                                 "--mode", "local", "--feature", "002-demo", "--feature", "003-a",
+                                 "--feature", "004-b"], cwd=other, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((other / ".sdlc/specs/002-demo/cut.md").is_file())
+        args = ("inspect", "--project", other, "--kind", "feature", "--source", ".sdlc/specs/002-demo",
+                "--workspace", ".sdlc/cuts/cut-again")
+        code, result = invoke(*args)
+        self.assertEqual((code, result["status"]), (0, "already_applied"), result)
+        self.assertEqual([x["directory"] for x in result["targets"]], [".sdlc/specs/003-a", ".sdlc/specs/004-b"])
+        (op / "receipt.json").rename(op / "held-receipt.json")
+        code, result = invoke(*args)
+        self.assertEqual(code, 3, result)
+        self.assertFalse((other / ".sdlc/cuts/cut-again").exists())
+
+    def test_incomplete_source_enumeration_refuses_preview_validation_and_publication(self):
+        op = self.make_feature()
+        sha = self._validated_sha(op)
+        hidden = self.project / ".sdlc/specs/002-demo/checklists"
+        write(hidden / "review.md", "- [ ] CHK001 未核对\n")
+        mode = hidden.stat().st_mode
+        hidden.chmod(0o111)
+        try:
+            if os.access(hidden, os.R_OK):
+                self.skipTest("Directory read permissions are not enforced")
+            with self.assertRaises(PermissionError):
+                list(hidden.iterdir())
+            for args in (("inspect", "--project", self.project, "--kind", "feature",
+                          "--source", ".sdlc/specs/002-demo", "--workspace", op),
+                         ("validate", "--operation", op),
+                         ("apply", "--operation", op, "--expected-plan-sha", sha)):
+                code, result = invoke(*args)
+                self.assertEqual(code, 3, result)
+                self.assertIn("checklists", result["errors"][0])
+            self.assertFalse((op / "receipt.json").exists())
+            self.assertFalse((self.project / ".sdlc/specs/003-a").exists())
+        finally:
+            hidden.chmod(mode)
+
+    def test_failed_enumeration_after_publication_preserves_receipt_for_retry(self):
+        op = self.make_feature()
+        sha = self._validated_sha(op)
+        args = SimpleNamespace(operation=str(op), expected_plan_sha=sha)
+        source = self.project / ".sdlc/specs/002-demo"
+        nested = source / "checklists"
+        nested.mkdir()
+        scandir = os.scandir
+        def fail_after_notice(path):
+            if path in (nested, str(nested)) and (source / "cut.md").exists():
+                raise OSError("source enumeration unavailable")
+            return scandir(path)
+        with patch.object(CUT.os, "scandir", side_effect=fail_after_notice):
+            result, code = CUT.apply(args)
+        self.assertEqual((code, result["status"]), (4, "incomplete"), result)
+        self.assertIsNone(json.loads((op / "receipt.json").read_text())["applied_at"])
+        self.assertEqual(CUT.apply(args)[0]["status"], "applied")
+
     def test_checked_mapping_requires_matching_source_and_target_evidence(self):
         op = self.make_feature(with_tasks=True)
         record = self._record(op)

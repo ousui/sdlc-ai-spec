@@ -217,6 +217,52 @@ class ConstitutionProvenanceTests(unittest.TestCase):
         self.assertNotIn('未批准的模板', text)
         self.assertNotIn('template_copy_not_ratified', text)
 
+    def test_final_snapshot_check_invalidates_only_affected_generation_facts(self):
+        self.run_init()
+        changed = status.Reader.changed
+        for name in (PROVENANCE, CONSTITUTION, '.sdlc/init-options.json'):
+            with self.subTest(name=name):
+                target = self.project / name
+                original = target.read_bytes()
+                def replace_before_check(reader):
+                    target.write_bytes(b'changed by concurrent writer')
+                    return changed(reader)
+                try:
+                    with mock.patch.object(status.Reader, 'changed', replace_before_check):
+                        report = self.collect()
+                    self.assertEqual(report['status'], 'partial')
+                    self.assertIn({'code':'snapshot_changed', 'paths':[str(target)]}, report['warnings'])
+                    self.assertEqual(target.read_bytes(), b'changed by concurrent writer')
+                    item = report['artifacts'][0]
+                    generation = item['generation']
+                    self.assertEqual(generation['content_relation'],
+                                     'unknown' if name in (PROVENANCE, CONSTITUTION) else 'matches_baseline')
+                    if name == PROVENANCE:
+                        self.assertEqual(generation['record_state'], 'unreadable')
+                        self.assertIsNone(generation['source'])
+                    else:
+                        self.assertEqual(generation['record_state'], 'valid')
+                    if name == CONSTITUTION:
+                        self.assertEqual(item['placeholder_observation'], 'unknown')
+                finally:
+                    target.write_bytes(original)
+
+    def test_record_appearing_during_snapshot_is_not_a_stable_absence(self):
+        self.run_init()
+        record = self.project / PROVENANCE
+        original = record.read_bytes()
+        record.unlink()
+        changed = status.Reader.changed
+        def publish_before_check(reader):
+            record.write_bytes(original)
+            return changed(reader)
+        with mock.patch.object(status.Reader, 'changed', publish_before_check):
+            report = self.collect()
+        self.assertEqual(report['status'], 'partial')
+        self.assertIn({'code':'snapshot_changed', 'paths':[str(record)]}, report['warnings'])
+        self.assertEqual(report['artifacts'][0]['generation']['content_relation'], 'unknown')
+        self.assertEqual(self.collect()['artifacts'][0]['generation']['content_relation'], 'matches_baseline')
+
     def test_status_query_is_read_only_with_provenance(self):
         self.run_init()
         before = snapshot(self.project)

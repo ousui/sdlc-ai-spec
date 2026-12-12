@@ -21,7 +21,7 @@ import tempfile
 import uuid
 
 LAYOUT = 1
-ALLOWED = {'memory', 'specs', 'templates', 'feature.json', 'init-options.json',
+ALLOWED = {'memory', 'specs', 'templates', 'cuts', 'feature.json', 'init-options.json',
            '.gitignore', 'README.md', 'store.json', 'workspaces', 'transactions', '.write-lock', '.init-pending.json'}
 PROVENANCE_NAME = '.constitution-template.json'
 PENDING_NAME = '.init-pending.json'
@@ -36,7 +36,7 @@ def display_path(path: Path, project: Path) -> str:
     return path.relative_to(project).as_posix() if inside(path, project) else str(path)
 
 
-def read_json(path: Path) -> dict:
+def read_json(path: Path, original: bytes | None = None) -> dict:
     def unique(pairs):
         result = {}
         for key, value in pairs:
@@ -44,10 +44,26 @@ def read_json(path: Path) -> dict:
                 raise ValueError(f'Duplicate JSON key in {path.name}: {key}')
             result[key] = value
         return result
-    value = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique)
+    def reject_constant(value):
+        raise ValueError(f'Invalid JSON number in {path.name}: {value}')
+    text = (path.read_bytes() if original is None else original).decode('utf-8')
+    value = json.loads(text, object_pairs_hook=unique, parse_constant=reject_constant)
     if not isinstance(value, dict):
         raise ValueError(f'{path} must contain a JSON object')
     return value
+
+
+def complete_options(original: bytes | None, options: dict, defaults: dict) -> bytes:
+    """Append missing members to a validated object, preserving opaque JSON numbers."""
+    additions = {key: value for key, value in defaults.items() if key not in options}
+    if original is not None and not additions:
+        return original
+    encoded = (json.dumps(additions, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode()
+    if not options:
+        return encoded
+    # Both objects are known to be nonempty. Keep existing members verbatim,
+    # including nested decimal/exponent literals that cannot round-trip as floats.
+    return original.rstrip()[:-1].rstrip() + b',' + encoded[1:]
 
 
 def provenance_bytes(content: bytes, source: str) -> bytes:
@@ -85,18 +101,47 @@ def published_identity(info: os.stat_result) -> dict:
             'size': info.st_size, 'mtime_ns': info.st_mtime_ns}
 
 
+def interrupted_link(temporary: Path, expected: dict[Path, bytes]) -> tuple[Path, dict]:
+    """Identify a published seed still linked to its same-directory staging name."""
+    error = ValueError(f'Cannot verify interrupted INIT publication; preserve and inspect {temporary}')
+    staged = temporary.lstat()
+    if not stat.S_ISREG(staged.st_mode) or staged.st_nlink != 2 or temporary in expected:
+        raise error
+    for target, data in expected.items():
+        if target.parent != temporary.parent or len(data) != staged.st_size:
+            continue
+        try:
+            current = target.lstat()
+        except FileNotFoundError:
+            continue
+        if not os.path.samestat(staged, current):
+            continue
+        if current.st_nlink != 2 or target.read_bytes() != data:
+            raise error
+        for info in (target.lstat(), temporary.lstat()):
+            if (info.st_nlink != 2 or info.st_ctime_ns != staged.st_ctime_ns or
+                    published_identity(info) != published_identity(staged)):
+                raise error
+        return target, published_identity(staged)
+    raise error
+
+
 def publish(path: Path, data: bytes, expected: bytes | None) -> dict:
     """Stage complete bytes, then publish without overwriting an unexpected file."""
     fd, temporary = tempfile.mkstemp(prefix='.sdlc-init-', dir=path.parent)
+    staged = Path(temporary)
+    owned = os.fstat(fd)
     try:
-        mode = stat.S_IMODE(path.stat().st_mode) if expected is not None else 0o644
         with os.fdopen(fd, 'wb') as stream:
+            mode = stat.S_IMODE(path.stat().st_mode) if expected is not None else 0o644
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
             os.fchmod(stream.fileno(), mode)
             identity = published_identity(os.fstat(stream.fileno()))
         check_path(path)
+        if not os.path.samestat(owned, staged.lstat()):
+            raise ValueError(f'INIT staging file changed; preserve and inspect {staged}')
         if expected is None:
             # Atomic create-if-absent. A concurrent creator is an error, not permission
             # to overwrite their content. Same-directory hardlink requires no Git.
@@ -107,7 +152,12 @@ def publish(path: Path, data: bytes, expected: bytes | None) -> dict:
             os.replace(temporary, path)
         return identity
     finally:
-        Path(temporary).unlink(missing_ok=True)
+        try:
+            if not os.path.samestat(owned, staged.lstat()):
+                raise ValueError(f'INIT staging file changed; preserve and inspect {staged}')
+            staged.unlink()
+        except FileNotFoundError:
+            pass  # A successful replace has already consumed the staging name.
 
 
 def publish_new_directory(source: Path, target: Path) -> None:
@@ -190,7 +240,8 @@ def tracking(root: Path, state: Path | None = None) -> tuple[str, list[str]]:
 
 def initialize(plugin: Path, project: Path, numbering: str | None = None,
                dry_run: bool = False, *, state_dir: Path | None = None,
-               seed_files: dict | None = None, binding: dict | None = None) -> dict:
+               seed_files: dict | None = None, binding: dict | None = None,
+               pending_bytes: bytes | None = None) -> dict:
     plugin = plugin.resolve(strict=True)
     root = project.expanduser().resolve(strict=True)
     if not root.is_dir() or root == Path(root.anchor) or inside(root, plugin):
@@ -211,16 +262,22 @@ def initialize(plugin: Path, project: Path, numbering: str | None = None,
         raise ValueError('Existing .specify requires explicit migration; no files were changed')
     check_path(state, True)
     was_initialized = state.is_dir()
+    stages = []
     if was_initialized:
-        unknown = sorted(p.name for p in state.iterdir() if p.name not in ALLOWED)
-        if unknown:
-            raise ValueError('Unrecognized .sdlc layout; preserve and review before initialization: '
-                             + ', '.join(unknown))
+        unknown = {p.name for p in state.iterdir() if p.name not in ALLOWED}
         for path in state.rglob('*'):
             if path.is_symlink():
                 raise ValueError(f'Refusing symlink project data: {path}')
+            if (pending_bytes is not None and re.fullmatch(r'\.sdlc-init-[a-z0-9_]{8}', path.name)
+                    and path.relative_to(state).as_posix() not in seed_files):
+                stages.append(path)
+                if path.parent == state:
+                    unknown.discard(path.name)
+        if unknown:
+            raise ValueError('Unrecognized .sdlc layout; preserve and review before initialization: '
+                             + ', '.join(sorted(unknown)))
     directories = [state, state / 'memory', state / 'specs']
-    for path in [*directories, state / 'workspaces', state / 'transactions']:
+    for path in [*directories, state / 'workspaces', state / 'transactions', state / 'cuts']:
         check_path(path, True)
     files = [state / name for name in ('init-options.json', 'README.md', '.gitignore',
                                       'memory/constitution.md')] + [feature_json]
@@ -237,7 +294,7 @@ def initialize(plugin: Path, project: Path, numbering: str | None = None,
     provenance = read_json(plugin / 'UPSTREAM.json')
     options_file = state / 'init-options.json'
     original = options_file.read_bytes() if options_file.exists() else None
-    options = read_json(options_file) if original is not None else {}
+    options = read_json(options_file, original) if original is not None else {}
     if options.get('script', 'sh') != 'sh':
         raise ValueError('This plugin supports only the sh project profile')
     layout = options.get('sdlc_layout', LAYOUT)
@@ -252,9 +309,6 @@ def initialize(plugin: Path, project: Path, numbering: str | None = None,
     defaults = {'script': 'sh', 'feature_numbering': selected,
                 'speckit_version': provenance['version'],
                 'sdlc_layout': LAYOUT, 'sdlc_version': provenance['port_version']}
-    merged = dict(options)
-    for key, value in defaults.items():
-        merged.setdefault(key, value)
     if feature_json.exists():
         feature = read_json(feature_json).get('feature_directory')
         if not isinstance(feature, str) or not feature.strip():
@@ -286,12 +340,34 @@ def initialize(plugin: Path, project: Path, numbering: str | None = None,
         raise ValueError('Installed plugin lacks its project README; reinstall the plugin')
     readme_content = readme.read_bytes()
     proposed = {
-        options_file: (json.dumps(merged, ensure_ascii=False, indent=2) + '\n').encode(),
+        options_file: complete_options(original, options, defaults),
         constitution_path: constitution,
         state / 'README.md': readme_content,
         state / '.gitignore': b'*\n',
     }
     proposed.update({state / name: data for name, data in seed_files.items()})
+    if stages:
+        # A single writer can only leave one linked publication in flight. The
+        # intended fresh config is derived from the original choices, never from
+        # an edited config found on disk.
+        if len(stages) != 1:
+            raise ValueError(f'Ambiguous interrupted INIT publications; inspect {stages}')
+        expected_new = dict(proposed)
+        fresh = dict(defaults, feature_numbering=numbering or 'sequential')
+        # The recorded local revision belongs to the writer, not the retrying
+        # package. Still require the exact original layout and all other fields.
+        version_pattern = re.escape(provenance['version']) + r'-sdlc\.([1-9][0-9]*)'
+        recorded = options.get('sdlc_version')
+        previous = re.fullmatch(version_pattern, recorded) if isinstance(recorded, str) else None
+        current = re.fullmatch(version_pattern, provenance['port_version'])
+        if previous and current and int(previous[1]) < int(current[1]):
+            fresh['sdlc_version'] = recorded
+        expected_new[options_file] = complete_options(None, {}, fresh)
+        if 'memory/constitution.md' not in seed_files:
+            expected_new[provenance_path] = provenance_bytes(constitution, source_label)
+        staged = stages[0]
+        linked_target, linked_identity = interrupted_link(staged, expected_new)
+        check_target(linked_target)
     for name in seed_files:
         for parent in (state / name).parents:
             if parent == state:
@@ -307,7 +383,7 @@ def initialize(plugin: Path, project: Path, numbering: str | None = None,
         check_path(path)
         if not path.exists():
             writes.append((path, data, None))
-        elif path == options_file and merged != options:
+        elif path == options_file and data != original:
             if path.stat().st_nlink != 1:
                 raise ValueError('Refusing to rewrite hardlinked init-options.json')
             writes.append((path, data, original))
@@ -326,11 +402,21 @@ def initialize(plugin: Path, project: Path, numbering: str | None = None,
         warnings.append(provenance_warning)
     if skipped_import_provenance:
         warnings.append('Existing constitution was preserved; authority provenance was not imported because its origin cannot be asserted.')
+    if stages:
+        action = 'Would remove' if dry_run else 'Removed'
+        warnings.append(f'{action} interrupted INIT staging link {display(staged)}; target {display(linked_target)} preserved.')
 
-    constitution_will_create = 'memory/constitution.md' not in seed_files and any(path == constitution_path and old is None for path, _, old in writes)
+    creating = {path for path, _, old in writes if old is None}
+    constitution_will_create = 'memory/constitution.md' not in seed_files and constitution_path in creating
+    constitution_source = 'preserved'
+    if constitution_path in creating:
+        constitution_source = ('authority-import' if 'memory/constitution.md' in seed_files else
+                               'project-override' if seed == override else 'plugin-template')
     provenance_result = provenance_state if provenance_state != 'missing' else 'not_recorded'
     provenance_created = False
-    if constitution_will_create and provenance_state == 'missing':
+    if provenance_path in creating:
+        provenance_result = 'would_import' if dry_run else 'imported'
+    elif constitution_will_create and provenance_state == 'missing':
         provenance_result = 'would_record' if dry_run else 'not_recorded'
     elif constitution_will_create and provenance_state == 'preserved':
         warnings.append('Pre-existing provenance was preserved; it is not claimed as the record for the constitution created by this run.')
@@ -339,6 +425,15 @@ def initialize(plugin: Path, project: Path, numbering: str | None = None,
         warnings.append('Existing constitution has no generation provenance; preserved without backfilling historical origin.')
 
     if not dry_run:
+        if stages:
+            # initialize_selected has revalidated the binding under the write
+            # lock. Check the intent and both names again immediately before cleanup.
+            pending = state / PENDING_NAME
+            check_path(pending)
+            if (pending.read_bytes() != pending_bytes or
+                    interrupted_link(staged, expected_new) != (linked_target, linked_identity)):
+                raise ValueError(f'Interrupted INIT changed; preserve and inspect {staged}')
+            staged.unlink()
         for path in directories:
             check_path(path, True)
             if not path.exists():
@@ -356,7 +451,7 @@ def initialize(plugin: Path, project: Path, numbering: str | None = None,
                 except (OSError, ValueError) as exc:
                     provenance_result = 'unavailable'
                     warnings.append('Constitution generation provenance was not recorded; the constitution was preserved: ' + str(exc))
-    changes = bool(new_dirs or writes or provenance_created)
+    changes = bool(new_dirs or writes or provenance_created or stages)
     status = ('initialized' if not was_initialized else 'completed') if changes else 'unchanged'
     return {'status': status, 'dry_run': dry_run, 'PROJECT_ROOT': str(root),
             'SDLC_DIR': str(state),
@@ -366,7 +461,7 @@ def initialize(plugin: Path, project: Path, numbering: str | None = None,
                           if provenance_created or (dry_run and constitution_will_create and provenance_state == 'missing') else []),
             'updated': [display(p) for p, _, old in writes if old is not None],
             'preserved': preserved, 'feature_created': False,
-            'constitution_source': 'project-override' if seed == override else 'plugin-template',
+            'constitution_source': constitution_source,
             'constitution_provenance': provenance_result,
             'git_tracking': git_status, 'warnings': warnings}
 
@@ -441,9 +536,10 @@ def initialize_selected(args) -> dict:
             raise ValueError('Selected requirement is absent from authority')
         seeds = {name: base64.b64decode(data)
                  for name, data in source_files(authority, source, args.feature).items()}
-    preview = initialize(plugin, project, args.feature_numbering, True, state_dir=state, seed_files=seeds, binding=binding)
+    preview = initialize(plugin, project, args.feature_numbering, True, state_dir=state,
+                         seed_files=seeds, binding=binding, pending_bytes=pending_bytes)
     if args.dry_run:
-        return dict(preview, binding=context)
+        return dict(preview, binding=binding)
     if preview['status'] == 'unchanged' and pending_bytes is None:
         return dict(preview, dry_run=False, binding=context, imported=[])
     if source is not None and source_snapshot(authority) != source:
@@ -473,12 +569,13 @@ def initialize_selected(args) -> dict:
             if source is not None and not seeds and source_snapshot(authority) != source:
                 raise ValueError('Authority changed during initialization; retry discovery')
             initialize(plugin, project, args.feature_numbering, True, state_dir=state,
-                       seed_files=seeds, binding=current)
+                       seed_files=seeds, binding=current, pending_bytes=pending_bytes)
             if pending_bytes is not None:
                 safe(pending_path)
                 if pending_path.read_bytes() != pending_bytes:
                     raise ValueError('Interrupted initialization record changed; retry discovery')
-            result = initialize(plugin, project, args.feature_numbering, False, state_dir=state, seed_files=seeds, binding=current)
+            result = initialize(plugin, project, args.feature_numbering, False, state_dir=state,
+                                seed_files=seeds, binding=current, pending_bytes=pending_bytes)
             if pending_bytes is not None:
                 safe(pending_path)
                 if pending_path.read_bytes() != pending_bytes:
@@ -501,10 +598,6 @@ def initialize_selected(args) -> dict:
         created_directory = display_path(state, project)
         result['created'] = sorted(set(result['created']) | {created_directory + '/'})
     imported = [name for name in seeds if display_path(state / name, project) in result['created']]
-    if 'memory/constitution.md' in seeds:
-        result['constitution_source'] = 'authority-import' if 'memory/constitution.md' in imported else 'preserved'
-        if 'memory/' + PROVENANCE_NAME in imported:
-            result['constitution_provenance'] = 'imported'
     preserved_imports = [name for name in seeds if name not in imported and (state / name).exists()]
     if preserved_imports:
         result['warnings'].append('Existing selected import files were preserved; only files created by this invocation are reported as imported.')

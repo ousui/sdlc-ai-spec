@@ -98,7 +98,9 @@ SPEC 原文代码围栏中的 requirements.md 是文档内容示例，不是可�
 `src/upstream/` 保持锁定原文。已有英文渲染与名称/路径适配先完成，随后只将
 明确的宿主命令/宿主值映射成命名占位符，得到三宿主完全一致的待译正文。
 中文文件位于 `src/locales/zh-CN/workflows/<source-id>.md`，`catalog.json` 将
-实际待译全文与译文字节分别绑定，并保存自然语言元数据的原文/译文。
+实际待译正文与译文字节分别绑定。每个命令的 `metadata.description.review_sha256`
+同时绑定命令 ID、正文的两个摘要、三宿主共用的英文描述和实际发布的中文描述。
+描述的审查者记录在 `metadata.description.reviewer`，只复核描述时保留原正文的审查者。
 绑定说明、INIT/STATUS 和项目 README 有独立来源绑定。模板和内置清单还分别
 绑定完整英文输入与译文；这些资源全部进入构建身份。最后再做无损 factoring，写入 dist。
 
@@ -129,6 +131,12 @@ uv run --locked python -B tools/localize.py precheck --resource binding
 `precheck` 不写 `catalog.json`、不把译文标记为 reviewed，也不代表语义审查完成。
 正确顺序是：**补译 → precheck → 源文/译文语义复核 → record → 全量 check**。
 `record` 和 `check` 继续调用同一底层机器/结构检查，不能因为预检通过而跳过。
+
+命令预检同时核对正文与公开描述。工作流中的插件脚本行内调用按整条命令比较，
+包括脚本路径、选项和模板名。正文中引用的 JSON 输出字段也要对照本阶段英文来源，
+即使它们没有引号或反引号。检查保留已知字段的出现顺序，防止把
+`TASKS_TEMPLATE_CONTENT` 和兼容回退路径 `TASKS_TEMPLATE` 互换。
+描述中出现的 `spec.md`、`plan.md`、`tasks.md` 等文件名必须保留。
 
 机器契约保护采用有限结构而不是“所有英文逐字节冻结”：行内代码只抽取命令、路径、
 参数、变量、ID、状态等机器原子；Markdown 表格把机器值与稳定行标识绑定；JSON 类
@@ -175,8 +183,11 @@ uv run --locked python -B tools/localize.py record \
 uv run --locked python -B tools/localize.py check
 ```
 
-若 description 原文变化，先在 catalog 对应 metadata 中明确更新
-source 与 zh_CN；record 不会替新原文自动批准旧译文。未交付的 argument-hint 不作为翻译门禁，原始来源仍保留。绑定/INIT 说明变更可以用
+若 `description` 原文变化，先在 catalog 对应 metadata 中明确更新
+`source` 与 `zh_CN`。只改中文描述时也要重新执行同一命令的预检、语义审查和
+`record --command`。每次记录前都要对照该命令的描述和正文，确认行为一致。
+正文未变也不能用旧记录发布新描述。未交付的 `argument-hint` 不作为翻译门禁，
+原始来源仍保留。绑定/INIT 说明变更可以用
 `--resource binding` 或 `--resource init`，同样先运行对应 `precheck --resource ...` 并完成对照审查。
 有英文 adapter source 的资源比较有限机器契约；STATUS 和 output-language 属于本地维护策略，
 以独立固定的高风险职责条款保护，不伪造上游翻译来源。资源 `record` 也会执行这些检查，

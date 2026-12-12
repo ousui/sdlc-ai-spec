@@ -18,7 +18,10 @@
 受监视文件包含 `integrations/base.py`、`agents.py`、Codex/Claude/Cursor 集成、
 调用风格、init、共享基础设施和 events。即使补丁仍能应用，受监视文件变化也必须
 审查。若这些文件开始依赖其他生成器模块，还需审查传递导入。
-固定监视清单不能保证检测未来所有上游架构变化。
+固定监视清单不能保证检测未来所有上游架构变化。复核时沿核心安装的实际调用检查
+`base.py` 的 `_render_core_skill_frontmatter` 和各宿主后处理，区分 Claude 的其他生成入口。
+还要检查 `presets/_manager.py` 导入的 `_manager_commands.py`、`_manager_skills.py`
+是否开始参与核心安装。清单外的辅助模块变化不一定出现在候选差异里。
 
 `tools/upstream_watch.py` 只登记已审查的来源路径组：`commands/init.py` 与
 `command_init.py`，以及 `events.py` 与 `events/__init__.py`（均位于上游
@@ -97,9 +100,13 @@ Git worktree，写入候选锁文件、生成派生源码、构建单包并生�
 `tools/verify.py` 对照这些输出验证，证据保存在两个工作树之外。
 详见 [DEVELOPMENT.md](DEVELOPMENT.md)。不得从初始化目录构建；它们仅是独立比较基准。
 
-报告必须将 `source_digest` 绑定到包括 dist 在内的完整候选字节与可执行权限，不能
-仅凭上一源码提交的 PASS 声明通过。还必须包含受支持的验证契约版本、全部必需检查组、
-测试及差分数量、环境标识和分发清单；截断或手动精简的 PASS JSON 会被拒绝。
+验证契约 v2 要求在同一外部证据目录保留 `result.json`、`unit-tests.txt` 和
+`differential-tests.json`。报告的 `source_sha` 对应候选起点，`source_digest`
+覆盖包括 dist 在内的完整候选字节与可执行权限。接受时重新核对实际包内的路径、
+摘要和权限，逐项比对三宿主检查、差分用例、测试方法和跳过记录，并检查两份日志的
+SHA-256。只保留检查组名或数量、缺失日志、重复条目、沿用旧版报告都会被拒绝。
+更换验证契约后需重新验证，不能手工补齐旧报告。
+
 同版本重放属于工程回归，不是新版本接受。既有合成项目夹具覆盖现行 `.sdlc` 格式
 的持续使用。真实格式不兼容需单独显式迁移项目数据；更新/安装插件不得重写用户项目。
 
@@ -131,6 +138,9 @@ uv run --locked python -B tools/upgrade.py accept \
 worktree。它不推送、不合并、不改变当前分支，也不创建或移动 tag。通过正常审查的
 Git 流程集成该准确候选提交；此前成员继续安装已接受的 dist。`accept` 拒绝候选
 字节变化、过期报告、不完整审查、来源 HEAD 移动或来源工作树不干净的情况。
+仅正式接受时会暂存候选并核对 Git 树中的路径、文件字节和可执行位。被 Git 忽略或
+经 Git 转换后与审查摘要不符的内容会阻止提交。若提交钩子等造成最终提交树不同，
+工具会报告该 detached 提交，保留现场供检查，不记录为已接受。`--check` 不暂存或提交。
 JSON 审查是显式本地流程记录，不是加密身份证明，也不是防范控制本机开发者的安全边界。
 
 ## 版本与回退

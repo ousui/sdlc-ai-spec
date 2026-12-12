@@ -17,15 +17,7 @@ except ImportError:
 
 class CasePathTests(unittest.TestCase):
     def setUp(self):
-        self.f = storage.StorageTests('runTest')
-        self.f.setUp()
-        self.addCleanup(self.f.doCleanups)
-        probe = self.f.base / 'CaseProbe'
-        probe.write_text('probe')
-        insensitive = (self.f.base / 'caseprobe').exists()
-        probe.unlink()
-        if not insensitive:
-            self.skipTest('Requires a case-insensitive filesystem')
+        self.f = storage.alias_fixture(self)
 
     def local_copies(self):
         self.f.init(self.f.a, '--mode', 'local')

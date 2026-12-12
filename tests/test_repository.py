@@ -92,7 +92,12 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(m['repository'],'https://github.com/goedgecloud/sdlc-ai-spec')
         self.assertEqual((ROOT/'dist/LICENSE').read_bytes(),(ROOT/'src/upstream/LICENSE').read_bytes())
         self.assertEqual((ROOT/'NOTICE').read_bytes(),(ROOT/'dist/NOTICE').read_bytes())
+        notice = (ROOT/'NOTICE').read_text()
+        self.assertIn('UPSTREAM.json', notice)
+        self.assertIn('upstream.lock.json', notice)
+        self.assertNotRegex(notice, r'(?im)^Upstream (release|commit):')
         upstream=json.loads((ROOT/'dist/UPSTREAM.json').read_text())
+        self.assertEqual(upstream['commit'],lock['commit'])
         self.assertEqual(upstream['excluded_commands'], lock['excluded_commands'])
         self.assertEqual(upstream['port_version'],m['version'])
         self.assertEqual(upstream['version'],lock['version'])
@@ -154,6 +159,8 @@ class RepositoryTests(unittest.TestCase):
         engineering=parsed['jobs']['engineering']
         self.assertEqual(engineering['strategy']['matrix']['os'], ['ubuntu-24.04', 'macos-15'])
         self.assertEqual(engineering['runs-on'], '${{ matrix.os }}')
+        self.assertEqual(engineering['timeout-minutes'],
+                         "${{ github.event_name == 'workflow_dispatch' && 240 || 120 }}")
         checkout = engineering['steps'][0]
         self.assertTrue(checkout['uses'].startswith('actions/checkout@'))
         self.assertRegex(checkout['uses'], r'@[0-9a-f]{40}$')

@@ -4,8 +4,8 @@
   "version": "1.5.0",
   "commit": "5e688358d1b016b4ea9ff0c06d463e0a526bdecf",
   "port_repository": "https://github.com/goedgecloud/sdlc-ai-spec",
-  "port_version": "1.5.0-sdlc.7",
-  "port_revision": 7,
+  "port_version": "1.5.0-sdlc.9",
+  "port_revision": 9,
   "port_author": "Blade",
   "profile": {
     "script": "sh",

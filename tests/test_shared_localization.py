@@ -44,7 +44,18 @@ class SharedLocalizationTests(unittest.TestCase):
         self.assertIn('argument-hint',meta)
         self.assertIn('disable-model-invocation',meta)
 
-    def test_core_skill_version_follows_each_native_installers_call(self):
+    def test_project_paths_match_core_registrar_boundaries(self):
+        for part in ('scripts', 'templates', 'memory'):
+            name = part + '/x.md'
+            expected = '.specify/' + name
+            for boundary in ('', 'path=', ' ', '`', '"', "'", '(', '[', '{', '<', '\n'):
+                for prefix in ('', './', '/', '.specify/', '../../', '../../../'):
+                    with self.subTest(part=part, boundary=boundary, prefix=prefix):
+                        self.assertEqual(render.upstream_paths(boundary + prefix + name), boundary + expected)
+            for prefix in ('../', 'not', 'not../../', '..../../', 'directory/', '.specify/.specify/'):
+                self.assertEqual(render.upstream_paths(prefix + name), prefix + name)
+
+    def test_core_skill_version_uses_shared_installer_before_claude_postprocessing(self):
         source = '---\ndescription: A test command\n---\nRun the command.'
         installers = [('claude/__init__.py', '_build_skill_fm'),
                       ('base.py', '_render_core_skill_frontmatter')]
@@ -65,7 +76,7 @@ class SharedLocalizationTests(unittest.TestCase):
                                 with patch.dict(render.LOCK, version=version):
                                     meta, _ = render_source(source, 'plan', host)
                                 expected = {'author': 'github-spec-kit', 'source': 'templates/commands/plan.md'}
-                                if version != 'unknown' and (host == 'claude') == (host_group == 'claude'):
+                                if version != 'unknown' and host_group == 'shared':
                                     expected['version'] = version
                                 self.assertEqual(meta['metadata'], expected)
 

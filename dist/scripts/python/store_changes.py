@@ -14,13 +14,12 @@ import tempfile
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sdlc_store import (PLUGIN, KNOWLEDGE, alias_directory, atomic, document_path, entry_identity, feature_path, json_bytes, name_key, project_directory,
+from sdlc_store import (PLUGIN, KNOWLEDGE, MAX_FILE, alias_directory, atomic, document_path, document_paths, entry_identity, feature_path, json_bytes, name_key, project_directory,
                         read_object, parse_object, release_stale_lock, require_authority, resolve, resolve_alias, safe, same_path, same_target, target_inside, validate_options, validate_state, worktrees, write_lock)
 
 from init_project import publish as publish_data, published_identity
 import task_ids
 
-MAX_FILE = 8 * 1024 * 1024
 MAX_TOTAL = 64 * 1024 * 1024
 
 
@@ -271,6 +270,32 @@ def copy_targets(target: Path, names: list[str]) -> dict:
     return result
 
 
+def copy_role(target: Path, name: str, role: str) -> bool:
+    """Only the requirement's own task files have numbering semantics."""
+    path = Path(name)
+    return (len(path.parts) == 3 and path.parts[0] == 'specs' and
+            name_key(path.name) == name_key(role) and
+            same_path(target / path, target / path.with_name(role)))
+
+
+def copy_task_histories(target: Path, variants: dict, bindings: dict) -> dict:
+    """Pair decisions by destination, even across differently spelled sources."""
+    decisions = {bindings.get(name, name): name for name in variants}
+    result = {}
+    for name in variants:
+        if not copy_role(target, name, 'tasks.md'):
+            continue
+        history = Path(name).with_name(task_ids.LEDGER).as_posix()
+        if history not in bindings:
+            # A legacy transaction did not bind a missing companion. Only use
+            # the literal name if it cannot conceal a differently named backup.
+            if (copy_targets(target, [history])[history] != history or
+                    any(n != history and same_path(target / n, target / history) for n in variants)):
+                raise ValueError('Ambiguous legacy task ID history; prepare again')
+        result[name] = decisions.get(bindings.get(history, history), history)
+    return result
+
+
 def validate_copy_targets(target: Path, manifest: dict) -> None:
     bindings = manifest.get('copy_targets')
     if bindings is None:
@@ -311,7 +336,11 @@ def copy_snapshot(target: Path, manifest: dict) -> dict:
     return files
 
 
-def edit_binding(context: dict, target: Path, name: str) -> dict:
+def _edit_artifact(name: str) -> bool:
+    return name.startswith(('specs/', 'templates/overrides/')) or name in KNOWLEDGE
+
+
+def _edit_address(context: dict, target: Path, name: str) -> dict:
     """Bind an ordinary document address to its file without replacing its links."""
     relative(name)
     try:
@@ -358,31 +387,41 @@ def edit_binding(context: dict, target: Path, name: str) -> dict:
         safe(parent)
         if parent == target or parent == Path(parent.anchor):
             break
-    artifact = name.startswith(('specs/', 'templates/overrides/')) or name in KNOWLEDGE
     if links:
         # Control files are address-bound; artifact aliases cannot impersonate a
         # selector/configuration/transaction or make an otherwise forbidden write.
-        if not artifact:
+        if not _edit_artifact(name):
             raise ValueError('Only document artifacts may use edit symlinks: ' + name)
         if target_inside(actual, target):
             if not (target_inside(actual, target / 'specs') or target_inside(actual, target / 'templates/overrides')
                     or any(same_target(actual, target / name) for name in KNOWLEDGE)):
                 raise ValueError('Document alias targets a reserved store path: ' + name)
-    if artifact:
-        # A plain file may itself be referenced by another store's control alias.
-        # Recheck that role on every binding, including apply and recovery.
-        document_path(context, actual)
     return {'path': str(actual), 'links': links}
 
 
+def _check_edit_documents(context: dict, bindings: dict) -> None:
+    # Plain files can also be control aliases. Check every artifact together,
+    # without sharing observations between snapshots, publications or recovery.
+    paths = [Path(item['path']) for name, item in bindings.items() if _edit_artifact(name)]
+    if document_paths(context, paths) != paths:
+        raise ValueError('Document binding changed during inspection')
+
+
+def edit_binding(context: dict, target: Path, name: str) -> dict:
+    item = _edit_address(context, target, name)
+    _check_edit_documents(context, {name: item})
+    return item
+
+
 def edit_bindings(context: dict, target: Path, paths: list[str]) -> dict:
-    result = {name: edit_binding(context, target, name) for name in sorted(set(paths))}
+    result = {name: _edit_address(context, target, name) for name in sorted(set(paths))}
     destinations = []
     for item in result.values():
         path = Path(item['path'])
         if any(target_inside(path, other) or target_inside(other, path) for other in destinations):
             raise ValueError('Ordinary edit file destinations must not overlap')
         destinations.append(path)
+    _check_edit_documents(context, result)
     return result
 
 
@@ -416,6 +455,9 @@ def transaction_snapshot(context: dict, target: Path, manifest: dict) -> dict:
 def transaction_path(context: dict, target: Path, manifest: dict, name: str) -> Path:
     if manifest.get('edit_bindings') is not None:
         path = bound_paths(context, target, manifest['edit_bindings'])[name]
+        # The binding check just validated artifacts without control exceptions.
+        if _edit_artifact(name):
+            return path
         return document_path(context, path, allowed_control=target / name)
     path = destination(target, (manifest.get('copy_targets') or {}).get(name, name))
     logical = target / name
@@ -461,6 +503,9 @@ def prepare(project: Path, kind: str, sources: list[Path], features: list[str], 
         names = {name for files in scoped.values() for name in files if in_scope(name, kind, features, paths)}
         if 'memory/constitution.md' in names:
             names.add('memory/.constitution-template.json')
+        # A task replacement can retire IDs even if the source has no ledger.
+        names |= {Path(n).with_name(task_ids.LEDGER).as_posix() for n in names
+                  if copy_role(target, n, 'tasks.md')}
         target_names = copy_targets(target, list(names))
     representatives, source_destinations = {}, set()
     changed_sources = []
@@ -479,6 +524,7 @@ def prepare(project: Path, kind: str, sources: list[Path], features: list[str], 
         if changed:
             changed_sources.append(source)
     if kind != 'edit':
+        histories = copy_task_histories(target, variants, target_names)
         target_context = dict(context, SDLC_DIR=str(target),
                               mode='local' if kind == 'import' else context['mode'])
         for name in variants:
@@ -491,6 +537,7 @@ def prepare(project: Path, kind: str, sources: list[Path], features: list[str], 
                           else {'action': 'unresolved'})
     for name in paths:
         proposal[name] = {'action': 'unresolved'}
+    numbered = bool(histories) or any(copy_role(target, n, task_ids.LEDGER) for n in variants)
     identifier = uuid.uuid4().hex
     target.mkdir(exist_ok=True)
     with write_lock(target):
@@ -499,7 +546,7 @@ def prepare(project: Path, kind: str, sources: list[Path], features: list[str], 
         folder = target / 'transactions' / identifier
         safe(folder.parent)
         folder.mkdir(parents=True)
-        manifest = {'schema': 2 if histories else 1, 'kind': kind, 'project': context['PROJECT_ROOT'],
+        manifest = {'schema': 2 if numbered else 1, 'kind': kind, 'project': context['PROJECT_ROOT'],
                     'authority': context['AUTHORITY_DIR'], 'target': str(target),
                     'features': features, 'paths': paths, 'watch_paths': watch_paths, 'before': before,
                     'edit_bindings': bindings, 'copy_targets': target_names, 'task_histories': histories,
@@ -531,6 +578,7 @@ def load_transaction(project: Path, folder: Path, *, check_sources=True) -> tupl
 
 
 def planned_bytes(context: dict, manifest: dict, proposal: dict) -> dict:
+    target = Path(manifest['target'])
     expected = set(manifest['variants']) | set(manifest['paths'])
     if set(proposal) != expected:
         raise ValueError('Proposal must resolve exactly the prepared paths')
@@ -571,25 +619,37 @@ def planned_bytes(context: dict, manifest: dict, proposal: dict) -> dict:
                 feature_path(context, data['feature_directory'])
         if len(base64.b64decode(output[name])) > MAX_FILE:
             raise ValueError('Candidate file is too large')
-        if Path(name).name == task_ids.LEDGER:
+        if Path(name).name == task_ids.LEDGER or copy_role(target, name, task_ids.LEDGER):
             # Copying an older worktree may not lower an existing reservation.
             previous = original_bytes(manifest, name)
             if task_ids.high_water(base64.b64decode(output[name])) < task_ids.high_water(
                     base64.b64decode(previous) if previous is not None else None):
                 raise ValueError('Task ID history cannot decrease: ' + name)
     if manifest['kind'] == 'edit':
-        histories = task_histories(context, Path(manifest['target']), manifest['paths'])
+        histories = task_histories(context, target, manifest['paths'])
         if histories != manifest.get('task_histories', {}):
             raise ValueError('Task edit roles changed; prepare again')
-        for name, history in histories.items():
-            if name not in output:
-                continue
-            old, saved = original_bytes(manifest, name), original_bytes(manifest, history)
-            revised = task_ids.transition(base64.b64decode(old) if old is not None else None,
-                                          base64.b64decode(output[name]) if output[name] is not None else None,
-                                          base64.b64decode(saved) if saved is not None else None)
-            if revised is not None:
-                output[history] = base64.b64encode(revised).decode()
+    else:
+        histories = copy_task_histories(target, manifest['variants'], manifest.get('copy_targets') or {})
+    for name, history in histories.items():
+        if name not in output:
+            continue
+        old, saved = original_bytes(manifest, name), original_bytes(manifest, history)
+        previous = base64.b64decode(old) if old is not None else None
+        current = base64.b64decode(output[name]) if output[name] is not None else None
+        record = base64.b64decode(saved) if saved is not None else None
+        revised = task_ids.transition(previous, current, record)
+        if revised is None:
+            continue
+        if history in proposal:
+            # Explicit copy/replace/skip must be honored byte-for-byte. Reject
+            # incompatible choices instead of silently overwriting a decision.
+            chosen = base64.b64decode(output[history]) if history in output else record
+            retired = task_ids.identifiers(previous) - task_ids.identifiers(current)
+            if task_ids.high_water(chosen) < max(retired, default=0):
+                raise ValueError('Task ID history cannot decrease after retiring tasks: ' + history)
+        elif manifest['kind'] == 'edit' or task_ids.high_water(revised) > task_ids.high_water(record):
+            output[history] = base64.b64encode(revised).decode()
     # Preserve genuine source generation history only when copying a new constitution.
     constitution = 'memory/constitution.md'
     record = 'memory/.constitution-template.json'
@@ -683,19 +743,33 @@ def apply(project: Path, folder: Path) -> dict:
     if manifest['status'] != 'prepared':
         raise ValueError('Interrupted transaction requires recovery')
     proposal = read_object(folder / 'proposal.json')
-    output = planned_bytes(context, manifest, proposal)
+    planned_bytes(context, manifest, proposal)
     with write_lock(target):
-        if transaction_snapshot(context, target, manifest) != manifest['before']:
-            raise ValueError('Target changed; prepare and review again')
-        for source, original in manifest['sources'].items():
-            if source_snapshot(Path(source)) != original:
-                raise ValueError('Source changed; prepare and review again')
-        # Re-resolve while locked so changed authority registration cannot redirect a write.
-        context, _, _ = load_transaction(project, folder)
+        # Check the terminal state before comparing against a possibly obsolete
+        # snapshot. The same transaction may have committed before we got the lock.
+        context, current, locked_target = load_transaction(project, folder)
+        if locked_target != target:
+            raise ValueError('Transaction target changed while acquiring the lock')
+        if current['status'] == 'applied':
+            return {'status': 'already_applied', 'transaction': str(folder)}
+        if current != manifest:
+            raise ValueError('Transaction changed; inspect its current state before applying')
+        if manifest['sources']:
+            if transaction_snapshot(context, target, manifest) != manifest['before']:
+                raise ValueError('Target changed; prepare and review again')
+            for source, original in manifest['sources'].items():
+                if source_snapshot(Path(source)) != original:
+                    raise ValueError('Source changed; prepare and review again')
+            # Source snapshots can take time. Verify the binding again afterward.
+            context, current, locked_target = load_transaction(project, folder)
+            if locked_target != target or current != manifest:
+                raise ValueError('Transaction changed during source inspection')
         if transaction_snapshot(context, target, manifest) != manifest['before']:
             raise ValueError('Target changed; prepare and review again')
         output = planned_bytes(context, manifest, proposal)
-        if any(data is None for data in output.values()):
+        if read_object(folder / 'proposal.json') != proposal:
+            raise ValueError('Proposal changed; review again')
+        if any(data is None or copy_role(target, name, task_ids.LEDGER) for name, data in output.items()):
             manifest['schema'] = 2
         manifest.update(status='applying', after=output, published={})
         atomic(folder / 'manifest.json', json_bytes(manifest))
@@ -738,14 +812,21 @@ def apply(project: Path, folder: Path) -> dict:
 
 def recover(project: Path, folder: Path) -> dict:
     # Recovery restores the recorded target; it does not import source data again.
-    context, manifest, target = load_transaction(project, folder, check_sources=False)
+    _, manifest, target = load_transaction(project, folder, check_sources=False)
     if manifest['status'] == 'recovered':
         return {'status': 'already_recovered'}
     if manifest['status'] != 'applying':
         raise ValueError('Only interrupted applying transactions may be recovered')
     release_stale_lock(target)
     with write_lock(target):
-        context, _, _ = load_transaction(project, folder, check_sources=False)
+        # Only the locked read can establish the final status and latest receipts.
+        context, manifest, locked_target = load_transaction(project, folder, check_sources=False)
+        if locked_target != target:
+            raise ValueError('Transaction target changed while acquiring the lock')
+        if manifest['status'] == 'recovered':
+            return {'status': 'already_recovered'}
+        if manifest['status'] != 'applying':
+            raise ValueError('Only interrupted applying transactions may be recovered')
         rollback(context, target, manifest)
         manifest['status'] = 'recovered'
         atomic(folder / 'manifest.json', json_bytes(manifest))

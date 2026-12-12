@@ -62,9 +62,9 @@ def normalize_project_paths(text: str, project: Path) -> str:
     return text
 
 
-def compare(baselines: Path) -> list[dict]:
-    records=[]
-    cases=[
+def differential_cases() -> tuple:
+    """The complete per-host inventory, including negative cases."""
+    return (
         ('plan','setup-plan.sh',('--json',)),
         ('tasks','setup-tasks.sh',('--json',)),
         ('paths','check-prerequisites.sh',('--json','--paths-only')),
@@ -96,7 +96,12 @@ def compare(baselines: Path) -> list[dict]:
         ('alias-physical-plan','setup-plan.sh',('--json',)),
         ('alias-no-persist','setup-plan.sh',('--json',)),
         ('alias-paths-only','check-prerequisites.sh',('--json','--paths-only')),
-    ]
+    )
+
+
+def compare(baselines: Path) -> list[dict]:
+    records=[]
+    cases=differential_cases()
     with tempfile.TemporaryDirectory(prefix='sdlc differential ') as temp:
         root=Path(temp)
         bin_dir = root / 'bin'

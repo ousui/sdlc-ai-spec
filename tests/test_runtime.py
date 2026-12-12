@@ -48,7 +48,7 @@ class RuntimeTests(unittest.TestCase):
         self.trap_file=self.base/'unexpected-cli-call'
         self.package=ROOT/'dist'
         self.host='codex'
-        self.before={host:tree(ROOT/'dist') for host in HOSTS}
+        self.before=tree(ROOT/'dist')
         self.env={k:v for k,v in os.environ.items() if not k.startswith(('SPECIFY_','SDLC_','PYTHON'))}
         self.env.update(PATH=str(self.trap)+os.pathsep+os.environ.get('PATH','/usr/bin:/bin'),
                         HOME=str(self.base/'home'),SDLC_TRAP_FILE=str(self.trap_file),
@@ -59,7 +59,7 @@ class RuntimeTests(unittest.TestCase):
     def tearDown(self):
         try:
             self.assertFalse(self.trap_file.exists(),'Runtime invoked specify')
-            for host in HOSTS:self.assertEqual(self.before[host],tree(ROOT/'dist'))
+            self.assertEqual(self.before,tree(ROOT/'dist'))
         finally:
             for p in self.base.rglob('*'):
                 if not p.is_symlink():

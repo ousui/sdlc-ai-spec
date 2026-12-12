@@ -7,9 +7,9 @@ from __future__ import annotations
 import argparse
 import ast
 import difflib
+from functools import partial
 import hashlib
 import importlib.util
-import io
 import json
 import os
 import platform
@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from time import perf_counter
 import unittest
 from pathlib import Path
 
@@ -27,14 +28,48 @@ from naming import product_prose
 
 
 from naming_check import EXPECTED, reverse_names, leaf_projection
+from upgrade import (NOT_PERFORMED, VERIFICATION_CONTRACT_VERSION, inventory,
+                     source_digest, validate_verification_report)
 
 
 def digest(path: Path) -> str:return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def inventory(root: Path) -> dict:
-    return {str(p.relative_to(root)):{'sha256':digest(p),'mode':oct(p.stat().st_mode&0o777)}
-            for p in sorted(root.rglob('*')) if p.is_file() and '__pycache__' not in p.parts}
+class EngineeringResult(unittest.TextTestResult):
+    """Use stable method identifiers in evidence and surface long-running progress."""
+
+    def __init__(self, *args, progress=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.progress = progress
+
+    def getDescription(self, test):
+        return test.id()
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.started = perf_counter()
+        self.skip_offset = len(self.skipped)
+        if self.testsRun % 50 == 0:
+            print(f'Running unit test {self.testsRun}: {test.id()}', flush=True)
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        if self.progress is not None:
+            skips = [{'id': item.id(), 'reason': reason}
+                     for item, reason in self.skipped[self.skip_offset:]]
+            self.progress(method=test.id(), seconds=perf_counter() - self.started, skips=skips)
+
+
+def run_tests(suite, evidence, progress):
+    # Keep the verifier's single, parseable transcript even for long runs.
+    with (evidence/'unit-tests.txt').open('w', encoding='utf-8', buffering=1) as log:
+        runner = unittest.TextTestRunner(stream=log, verbosity=2,
+            resultclass=partial(EngineeringResult, progress=progress))
+        result = runner.run(suite)
+    if not result.wasSuccessful():
+        print((evidence/'unit-tests.txt').read_text(encoding='utf-8'))
+        raise AssertionError('Engineering unit tests failed')
+    return result
 
 
 def normalize(text: str,host: str, *, ported: bool) -> str:
@@ -82,13 +117,30 @@ def verify(upstream:Path,baselines:Path,evidence:Path)->dict:
     if evidence.resolve() == ROOT or ROOT in evidence.resolve().parents:
         raise ValueError('Evidence must be outside the source checkout')
     evidence.mkdir(parents=True,exist_ok=True)
-    (evidence/"failure.txt").unlink(missing_ok=True)
-    (evidence/"result.json").unlink(missing_ok=True)
+    # A failed preflight in a reused evidence directory must not expose stale results.
+    for name in ('failure.txt', 'result.json', 'unit-tests.txt', 'differential-tests.json',
+                 'script-deltas.patch', 'progress.jsonl'):
+        (evidence/name).unlink(missing_ok=True)
+    with (evidence/'progress.jsonl').open('w', encoding='utf-8') as stream:
+        def progress(**record):
+            print(json.dumps(record, ensure_ascii=False), file=stream, flush=True)
+        return _verify(upstream, baselines, evidence, progress)
+
+
+def _verify(upstream, baselines, evidence, progress):
+    started = perf_counter()
+    def phase_done(name):
+        nonlocal started
+        now = perf_counter()
+        progress(phase=name, seconds=now-started)
+        started = now
+
     checks=[]
     def passed(group,item):
         checks.append({'group':group,'item':item,'result':'PASS'})
         print('PASS:',group,item,flush=True)
     lock=json.loads((ROOT/'upstream.lock.json').read_text())
+    before=source_digest(ROOT)
     require_equal(lock['commit'],UPSTREAM_SHA,'Pinned SHA')
     for source,record in {**lock['files'], **lock.get('watch_files', {})}.items():
         require_equal(digest(upstream/source),record['sha256'],'Upstream source '+source)
@@ -97,11 +149,29 @@ def verify(upstream:Path,baselines:Path,evidence:Path)->dict:
         require_equal((ROOT/'src/upstream/templates/commands'/f'{command}.md').read_bytes(),
                       (upstream/'templates/commands'/f'{command}.md').read_bytes(),'English command source '+command)
         passed('unchanged_source_command',command)
+    package=ROOT/'dist'
+    actual_skills={p.parent.name for p in (package/'skills').glob('*/SKILL.md')}
+    require_equal(actual_skills,set(EXPECTED.values()) | set(INDEPENDENT_SKILLS),'Skill inventory')
+    for f in package.rglob('*'):
+        if f.is_symlink():raise AssertionError('Package symlink '+str(f))
+        if f.is_file():
+            if '__pycache__' in f.parts or f.suffix in ('.pyc','.pyo'):raise AssertionError('Cache shipped')
+            if f.suffix=='.sh':
+                subprocess.run(['bash','-n',str(f)],check=True,capture_output=True,text=True)
+                passed('bash_syntax',f.relative_to(package).as_posix())
+            if f.suffix=='.py':
+                ast.parse(f.read_text(),filename=str(f))
+                passed('python_syntax',f.relative_to(package).as_posix())
+    if (package/'hooks').exists():
+        raise AssertionError('Hooks unexpectedly shipped')
+    for f in (package/'scripts').rglob('*'):
+        if f.is_file():
+            text=f.read_text()
+            if re.search(r'(?m)^\s*(?:from\s+specify_cli\b|import\s+specify_cli\b|(?:exec\s+)?specify\s)',text):
+                raise AssertionError('CLI runtime dependency '+str(f))
+    phase_done('source_and_package')
     for host,integ,folder in [('codex','codex','.agents'),('claude','claude','.claude'),('cursor','cursor-agent','.cursor')]:
         base=baselines/integ
-        package=ROOT/'dist'
-        actual_skills={p.parent.name for p in (package/'skills').glob('*/SKILL.md')}
-        require_equal(actual_skills,set(EXPECTED.values()) | set(INDEPENDENT_SKILLS),'Skill inventory '+host)
         for name in COMMANDS:
             native=base/folder/'skills'/('speckit-'+name)/'SKILL.md'
             oracle_meta,oracle_body=split(native.read_text())
@@ -161,23 +231,6 @@ def verify(upstream:Path,baselines:Path,evidence:Path)->dict:
         if (package/'plugin.json').exists() or (package/'adapters').exists() or not (package/'skills').is_dir():
             raise AssertionError('Missing shared core or ambiguous portable root manifest')
         passed('native_manifest_documented_subset',host)
-        for f in package.rglob('*'):
-            if f.is_symlink():raise AssertionError('Package symlink '+str(f))
-            if f.is_file():
-                if '__pycache__' in f.parts or f.suffix in ('.pyc','.pyo'):raise AssertionError('Cache shipped')
-                if f.suffix=='.sh':
-                    subprocess.run(['bash','-n',str(f)],check=True,capture_output=True,text=True)
-                    passed('bash_syntax',host+'/'+f.name)
-                if f.suffix=='.py':
-                    ast.parse(f.read_text(),filename=str(f))
-                    passed('python_syntax',host+'/'+f.name)
-        if (package/'hooks').exists():
-            raise AssertionError('Hooks unexpectedly shipped')
-        for f in (package/'scripts').rglob('*'):
-            if f.is_file():
-                text=f.read_text()
-                if re.search(r'(?m)^\s*(?:from\s+specify_cli\b|import\s+specify_cli\b|(?:exec\s+)?specify\s)',text):
-                    raise AssertionError('CLI runtime dependency '+str(f))
         engine = Path('scripts/bash/markdown_sections.py')
         engine_source = 'src/specify_cli/markdown_sections.py'
         for path in (base / '.specify' / engine, package / engine):
@@ -231,19 +284,19 @@ def verify(upstream:Path,baselines:Path,evidence:Path)->dict:
         build(out)
         require_equal(inventory(ROOT/'dist'),inventory(out),'Reproducible distribution')
     passed('reproducible_build','one self-contained package')
+    phase_done('parity_and_build')
     sys.path.insert(0,str(ROOT/'tools'))
-    stream=io.StringIO()
     suite=unittest.defaultTestLoader.discover(str(ROOT/'tests'), pattern='test_*.py')
-    result=unittest.TextTestRunner(stream=stream,verbosity=2).run(suite)
-    (evidence/'unit-tests.txt').write_text(stream.getvalue())
-    print(stream.getvalue())
-    if not result.wasSuccessful():raise AssertionError('Engineering unit tests failed')
+    print(f'Discovered {suite.countTestCases()} unit tests',flush=True)
+    result=run_tests(suite, evidence, progress)
+    phase_done('unit_tests')
     passed('engineering_unit_tests',str(result.testsRun)+' test methods')
     from differential import compare
     differential_cases=compare(baselines)
     (evidence/'differential-tests.json').write_text(json.dumps(differential_cases,indent=2)+'\n')
     for case in differential_cases:
         passed('installed_script_differential',case['host']+'/'+case['case'])
+    phase_done('differential')
     # Save exact migration source deltas for human review, not an all-green substitute.
     diffs=[]
     for f in sorted((ROOT/'src/scripts/bash').glob('*.sh')):
@@ -252,20 +305,28 @@ def verify(upstream:Path,baselines:Path,evidence:Path)->dict:
         diffs.extend(difflib.unified_diff(old.splitlines(True),f.read_text().splitlines(True),
                       fromfile='upstream/scripts/bash/'+f.name,tofile='ported/scripts/bash/'+f.name))
     (evidence/'script-deltas.patch').write_text(''.join(diffs))
-    from upgrade import source_digest, VERIFICATION_CONTRACT_VERSION
     source_id=os.environ.get('GITHUB_SHA')
+    if (ROOT/'.git').exists():
+        head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+        if source_id:
+            require_equal(head,source_id,'Source checkout vs supplied SHA')
+        source_id=head
+    require_equal(source_digest(ROOT),before,'Product source changed during verification')
     report={'verification_contract_version':VERIFICATION_CONTRACT_VERSION,
             'status':'PASS','scope':'engineering-only; one package, installed-tool parity and synthetic fixtures including project INIT; no Agent execution',
-            'source_sha':source_id,'source_digest':source_digest(ROOT),'upstream_sha':UPSTREAM_SHA,
+            'source_sha':source_id,'source_digest':before,'upstream_sha':UPSTREAM_SHA,
             'source_repository':os.environ.get('GITHUB_REPOSITORY'),
             'product_version':VERSION,'declared_repository':REPOSITORY,'author':AUTHOR['name'],
-            'unit_test_methods':result.testsRun,
+            'unit_test_methods':result.testsRun,'unit_test_skips':len(result.skipped),
+            'unit_log_sha256':digest(evidence/'unit-tests.txt'),
+            'differential_log_sha256':digest(evidence/'differential-tests.json'),
             'environment':{'python':sys.version,'platform':platform.platform(),
                 'bash':subprocess.run(['bash','--version'],capture_output=True,text=True).stdout.splitlines()[0]},
             'checks':checks,'runtime_test_methods':result.testsRun,'differential_cases':len(differential_cases),
             'distribution_inventory':inventory(ROOT/'dist'),
-            'not_performed':['native plugin installation/discovery','LLM workflow execution',
-                             'real project verification','Windows/PowerShell verification']}
+            'not_performed':list(NOT_PERFORMED)}
+    validate_verification_report(report,before,UPSTREAM_SHA,candidate=ROOT,evidence=evidence,base_sha=source_id)
+    phase_done('report_validation')
     (evidence/'result.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
     return report
 
@@ -276,10 +337,13 @@ if __name__=='__main__':
     p.add_argument('--baselines',required=True,type=Path)
     p.add_argument('--evidence',required=True,type=Path)
     args=p.parse_args()
+    evidence = args.evidence.resolve()
     try:
-        report=verify(args.upstream.resolve(),args.baselines.resolve(),args.evidence.resolve())
+        report=verify(args.upstream.resolve(),args.baselines.resolve(),evidence)
     except Exception as error:
-        args.evidence.mkdir(parents=True,exist_ok=True)
-        (args.evidence/'failure.txt').write_text(str(error)+'\n')
+        if not evidence.is_relative_to(ROOT):
+            evidence.mkdir(parents=True,exist_ok=True)
+            (evidence/'failure.txt').write_text(str(error)+'\n')
         raise
-    print('ENGINEERING PASS:',len(report['checks']),'checks;',report['runtime_test_methods'],'fixture test methods')
+    print('ENGINEERING PASS:',len(report['checks']),'checks;',report['unit_test_methods'],
+          'test methods;',report['unit_test_skips'],'skip events')

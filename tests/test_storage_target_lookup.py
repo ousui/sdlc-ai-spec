@@ -6,7 +6,6 @@ import errno
 import json
 import os
 from pathlib import Path
-import stat
 import unicodedata
 import unittest
 from unittest import mock
@@ -35,11 +34,10 @@ class TargetLookupTests(unittest.TestCase):
             self.skipTest('Requires equivalent case or Unicode filename lookup')
 
     @contextmanager
-    def rule_fault(self, fixture, mode, native):
-        """Keep the real independent probe unstable, but never forge its result."""
+    def rule_fault(self, fixture, native):
+        """Missing native rules must never fall back to directory observations."""
         original_rule = storage.store.os.pathconf
-        original_probe, original_stat = storage.store.lookup_sensitive, Path.stat
-        seen = {'native': 0, 'probes': 0}
+        seen = {'native': 0}
 
         def no_rule(path, *args):
             directory = Path(path) if not isinstance(path, int) else None
@@ -50,44 +48,11 @@ class TargetLookupTests(unittest.TestCase):
                 return -1
             return original_rule(path, *args)
 
-        def unstable_probe(parent, name, variant):
-            self.assertTrue(parent == fixture.base or fixture.base in parent.parents)
-            actual, alternate = parent / name, parent / variant
-            before = actual.lstat()
-            self.assertTrue(os.path.samefile(actual, alternate))
-            seen['probes'] += 1
-            held = fixture.base / ('held-probe-' + str(seen['probes']))
-
-            def transient(path, *args, **kwargs):
-                if path != alternate:
-                    return original_stat(path, *args, **kwargs)
-                actual.rename(held)
-                try:
-                    if mode == 'replacement':
-                        if stat.S_ISDIR(before.st_mode):
-                            actual.mkdir()
-                        else:
-                            actual.write_bytes(b'Unrelated temporary inode')
-                        info = original_stat(path, *args, **kwargs)
-                        self.assertNotEqual((info.st_dev, info.st_ino), (before.st_dev, before.st_ino))
-                        return info
-                    with self.assertRaises(FileNotFoundError) as missing:
-                        original_stat(path, *args, **kwargs)
-                    raise missing.exception
-                finally:
-                    if mode == 'replacement':
-                        actual.rmdir() if stat.S_ISDIR(before.st_mode) else actual.unlink()
-                    held.rename(actual)
-
-            with mock.patch.object(Path, 'stat', transient):
-                answer = original_probe(parent, name, variant)
-            after = actual.lstat()
-            self.assertEqual((after.st_dev, after.st_ino), (before.st_dev, before.st_ino))
-            return answer
-
         with mock.patch.object(storage.store.os, 'pathconf', side_effect=no_rule), \
-                mock.patch.object(storage.store, 'lookup_sensitive', side_effect=unstable_probe):
+                mock.patch.object(storage.store, 'lookup_sensitive',
+                                  side_effect=AssertionError('Unexpected ownership probe')) as probe:
             yield seen
+            probe.assert_not_called()
 
     @contextmanager
     def candidate_replacement(self, fixture, target):
@@ -142,58 +107,54 @@ class TargetLookupTests(unittest.TestCase):
             yield
 
     def test_first_init_import_stops_before_any_local_publication(self):
-        for mode in ('missing', 'replacement'):
-            for native in ('error', 'unsupported'):
-                for dry_run in (False, True):
-                    with self.subTest(mode=mode, native=native, dry_run=dry_run), self.helper.fixture() as f:
-                        f.init(f.b, '--mode', 'local')
-                        target = f.a / '.sdlc/README.md'
-                        self.control(f, target)
-                        before = self.helper.identities(f.a)
-                        source = self.helper.identities(f.main / '.sdlc')
-                        with self.rule_fault(f, mode, native) as seen:
-                            with self.assertRaises((OSError, ValueError)):
-                                self.helper.init(f, dry_run=dry_run)
-                        self.assertEqual(seen['native'] > 0, storage.store.sys.platform == 'darwin')
-                        self.assertEqual(seen['probes'], 0)
-                        self.assertFalse((f.a / '.sdlc').exists())
-                        self.assertEqual(self.helper.identities(f.a), before)
-                        self.assertEqual(self.helper.identities(f.main / '.sdlc'), source)
+        for native in ('error', 'unsupported'):
+            for dry_run in (False, True):
+                with self.subTest(native=native, dry_run=dry_run), self.helper.fixture() as f:
+                    f.init(f.b, '--mode', 'local')
+                    target = f.a / '.sdlc/README.md'
+                    self.control(f, target)
+                    before = self.helper.identities(f.a)
+                    source = self.helper.identities(f.main / '.sdlc')
+                    with self.rule_fault(f, native) as seen:
+                        with self.assertRaises((OSError, ValueError)):
+                            self.helper.init(f, dry_run=dry_run)
+                    self.assertEqual(seen['native'] > 0, storage.store.sys.platform == 'darwin')
+                    self.assertFalse((f.a / '.sdlc').exists())
+                    self.assertEqual(self.helper.identities(f.a), before)
+                    self.assertEqual(self.helper.identities(f.main / '.sdlc'), source)
 
     def test_completion_and_offline_pending_resume_preserve_existing_records(self):
         for phase in ('completion', 'pending'):
-            for mode in ('missing', 'replacement'):
-                for native in ('error', 'unsupported'):
-                    with self.subTest(phase=phase, mode=mode, native=native), self.helper.fixture() as f:
-                        f.init(f.b, '--mode', 'local')
-                        target = f.a / '.sdlc/README.md'
-                        if phase == 'completion':
-                            self.helper.init(f)
-                            target.unlink()
-                        else:
-                            publish = roles.initializer.publish
+            for native in ('error', 'unsupported'):
+                with self.subTest(phase=phase, native=native), self.helper.fixture() as f:
+                    f.init(f.b, '--mode', 'local')
+                    target = f.a / '.sdlc/README.md'
+                    if phase == 'completion':
+                        self.helper.init(f)
+                        target.unlink()
+                    else:
+                        publish = roles.initializer.publish
 
-                            def interrupt(path, data, old):
-                                if path == target:
-                                    raise OSError('Stop before README publication')
-                                return publish(path, data, old)
+                        def interrupt(path, data, old):
+                            if path == target:
+                                raise OSError('Stop before README publication')
+                            return publish(path, data, old)
 
-                            with mock.patch.object(roles.initializer, 'publish', side_effect=interrupt):
-                                with self.assertRaisesRegex(OSError, 'Stop before README'):
-                                    self.helper.init(f)
-                        self.control(f, target)
-                        before = self.helper.identities(f.a / '.sdlc')
-                        with ExitStack() as stack:
-                            if phase == 'pending':
-                                stack.enter_context(self.offline(f.main / '.sdlc'))
-                            seen = stack.enter_context(self.rule_fault(f, mode, native))
-                            with self.assertRaises((OSError, ValueError)):
+                        with mock.patch.object(roles.initializer, 'publish', side_effect=interrupt):
+                            with self.assertRaisesRegex(OSError, 'Stop before README'):
                                 self.helper.init(f)
-                        self.assertEqual(seen['native'] > 0, storage.store.sys.platform == 'darwin')
-                        self.assertEqual(seen['probes'], 0)
-                        self.assertEqual(self.helper.identities(f.a / '.sdlc'), before)
-                        self.assertFalse(target.exists())
-                        self.assertFalse((f.a / '.sdlc/.write-lock').exists())
+                    self.control(f, target)
+                    before = self.helper.identities(f.a / '.sdlc')
+                    with ExitStack() as stack:
+                        if phase == 'pending':
+                            stack.enter_context(self.offline(f.main / '.sdlc'))
+                        seen = stack.enter_context(self.rule_fault(f, native))
+                        with self.assertRaises((OSError, ValueError)):
+                            self.helper.init(f)
+                    self.assertEqual(seen['native'] > 0, storage.store.sys.platform == 'darwin')
+                    self.assertEqual(self.helper.identities(f.a / '.sdlc'), before)
+                    self.assertFalse(target.exists())
+                    self.assertFalse((f.a / '.sdlc/.write-lock').exists())
 
     def setup_case(self, f, kind, *, existing=False, unicode=False):
         f.init(f.a, '--mode', 'local')
@@ -219,7 +180,7 @@ class TargetLookupTests(unittest.TestCase):
         Path(plan['proposal']).write_text(json.dumps({name: {'action': 'replace', 'text': 'Candidate data'}}))
         return plan
 
-    def check_phase(self, kind, phase, mode, native, *, unicode=False, inode=False):
+    def check_phase(self, kind, phase, native, *, unicode=False, inode=False):
         with self.helper.fixture() as f:
             project, source, sources, name, target = self.setup_case(f, kind, existing=inode, unicode=unicode)
             plan = None if phase == 'prepare' else self.prepare(project, kind, sources, name)
@@ -237,7 +198,7 @@ class TargetLookupTests(unittest.TestCase):
             with ExitStack() as stack:
                 if phase == 'recover':
                     stack.enter_context(self.offline(source))
-                seen = stack.enter_context(self.candidate_replacement(f, target) if inode else self.rule_fault(f, mode, native))
+                seen = stack.enter_context(self.candidate_replacement(f, target) if inode else self.rule_fault(f, native))
                 with self.assertRaises((OSError, ValueError)):
                     if phase == 'prepare':
                         self.prepare(project, kind, sources, name)
@@ -246,7 +207,6 @@ class TargetLookupTests(unittest.TestCase):
             if inode:
                 self.assertGreater(seen['candidate'], 0)
             else:
-                self.assertEqual(seen['probes'], 0)
                 if not unicode and phase != 'recover':
                     self.assertEqual(seen['native'] > 0, storage.store.sys.platform == 'darwin')
             self.assertEqual(self.helper.identities(project / '.sdlc'), before)
@@ -272,22 +232,20 @@ class TargetLookupTests(unittest.TestCase):
         for kind in ('edit', 'import', 'collect'):
             for phase in ('prepare', 'apply', 'recover'):
                 for native in ('error', 'unsupported'):
-                    for mode in ('missing', 'replacement'):
-                        with self.subTest(kind=kind, phase=phase, native=native, mode=mode):
-                            self.check_phase(kind, phase, mode, native)
+                    with self.subTest(kind=kind, phase=phase, native=native):
+                        self.check_phase(kind, phase, native)
 
     def test_unicode_observations_cannot_exclude_owned_targets(self):
         for kind in ('edit', 'import', 'collect'):
             for phase in ('prepare', 'apply', 'recover'):
-                for mode in ('missing', 'replacement'):
-                    with self.subTest(kind=kind, phase=phase, mode=mode):
-                        self.check_phase(kind, phase, mode, 'unsupported', unicode=True)
+                with self.subTest(kind=kind, phase=phase):
+                    self.check_phase(kind, phase, 'unsupported', unicode=True)
 
     def test_candidate_inode_replacement_cannot_exclude_existing_owned_files(self):
         for kind in ('edit', 'import', 'collect'):
             for phase in ('prepare', 'apply', 'recover'):
                 with self.subTest(kind=kind, phase=phase):
-                    self.check_phase(kind, phase, 'replacement', 'available', inode=True)
+                    self.check_phase(kind, phase, 'available', inode=True)
 
     def test_confirmed_distinct_missing_names_and_positive_aliases_need_no_probes(self):
         with self.helper.fixture() as f:
@@ -320,10 +278,10 @@ class TargetLookupTests(unittest.TestCase):
         with self.helper.fixture() as f:
             project, source, sources, name, target = self.setup_case(f, 'edit')
             self.control(f, target.with_name('unrelated.md'))
-            with self.rule_fault(f, 'missing', 'error') as seen:
+            with self.rule_fault(f, 'error') as seen:
                 plan = self.prepare(project, 'edit', [], name)
                 storage.changes.apply(project, Path(plan['transaction']))
-            self.assertEqual(seen, {'native': 0, 'probes': 0})
+            self.assertEqual(seen, {'native': 0})
             self.assertEqual(target.read_bytes(), b'Candidate data')
 
 

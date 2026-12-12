@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
+import io
 import json
 import os
 from pathlib import Path
@@ -26,11 +27,31 @@ def files(root):
             if p.is_file() and not p.is_symlink() and '.git' not in p.parts and 'transactions' not in p.parts}
 
 
+def alias_fixture(test, *, normalization=False):
+    """Probe the fixture directory before starting Git, retaining per-method skips."""
+    fixture = StorageTests('runTest')
+    test.addCleanup(fixture.doCleanups)
+    if normalization:
+        fixture.setUp(require_alias=('caf\u00e9', 'CAFE\u0301', 'Requires case-insensitive and normalization-insensitive lookup'))
+    else:
+        fixture.setUp(require_alias=('CaseProbe', 'caseprobe', 'Requires a case-insensitive filesystem'))
+    return fixture
+
+
 class StorageTests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self, *, require_alias=None):
         self.temp = tempfile.TemporaryDirectory(prefix='sdlc-storage-')
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name).resolve()
+        if require_alias:
+            name, alias, reason = require_alias
+            probe, alternate = self.base / name, self.base / alias
+            probe.write_text('probe')
+            try:
+                if not alternate.exists() or not probe.samefile(alternate):
+                    self.skipTest(reason)
+            finally:
+                probe.unlink()
         self.main = self.base / 'main project'
         self.main.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(('SDLC_', 'GIT_'))}
@@ -815,8 +836,10 @@ class StorageTests(unittest.TestCase):
             yield 'fixture-lock'
         argv = ['sdlc_store.py', 'feature', '--project', str(self.a), '--value',
                 '.sdlc/specs/001-one', '--persist']
-        with mock.patch.object(store, 'write_lock', changed_parent), mock.patch.object(sys, 'argv', argv):
+        with mock.patch.object(store, 'write_lock', changed_parent), mock.patch.object(sys, 'argv', argv), \
+                redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(store.main(), 1)
+        self.assertEqual(errors.getvalue(), f'ERROR: Workspace selection cannot use a symlink: {own.parent}\n')
         self.assertEqual((main.read_bytes(), main.stat().st_mtime_ns), before)
 
     def test_shared_edit_rejects_selection_alias_added_after_preparation(self):
@@ -840,8 +863,10 @@ class StorageTests(unittest.TestCase):
             yield 'fixture-lock'
         argv = ['sdlc_store.py', 'feature', '--project', str(self.a), '--value',
                 '.sdlc/specs/001-one', '--persist']
-        with mock.patch.object(store, 'write_lock', changed_parent), mock.patch.object(sys, 'argv', argv):
+        with mock.patch.object(store, 'write_lock', changed_parent), mock.patch.object(sys, 'argv', argv), \
+                redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(store.main(), 1)
+        self.assertEqual(errors.getvalue(), f'ERROR: Workspace selection cannot use a symlink: {own.parent.parent}\n')
         self.assertEqual(list(external.iterdir()), [])
 
     def test_shared_absolute_store_addresses_keep_the_same_feature_after_persistence(self):

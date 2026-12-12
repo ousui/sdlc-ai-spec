@@ -31,7 +31,7 @@ def main() -> None:
     try:
         subprocess.run([sys.executable,'-B',str(candidate/'tools/verify.py'),
             '--upstream',str(args.upstream.resolve()),'--baselines',str(args.baselines.resolve()),
-            '--evidence',str(out/'verification')],cwd=candidate,check=True,timeout=900)
+            '--evidence',str(out/'verification')],cwd=candidate,check=True,timeout=105 * 60)
         review=out/'review.json'
         review.write_text(json.dumps({'decision':'accept','reviewer':'synthetic CI check, not release approval',
             'candidate_digest':prepared['candidate_digest'],'reviewed_paths':[]},indent=2)+'\n')

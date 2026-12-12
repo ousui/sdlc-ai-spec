@@ -1,6 +1,6 @@
 ---
 name: sdlc-500-conv
-description: 将实际实现与需求、方案及任务进行比较，识别剩余差距，并将修正任务追加到任务清单。
+description: 对照功能规格、方案和任务检查当前代码，将尚未实现的工作作为新任务追加到 tasks.md，供后续实施完成。
 compatibility: Requires an initialized .sdlc project, Bash and Python 3.9+; run sdlc-000-init once per project
 metadata:
   author: github-spec-kit

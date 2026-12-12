@@ -151,6 +151,8 @@ class DigestNoiseReviewTests(unittest.TestCase):
                 (source / relative).write_bytes(b'Finder metadata')
             after = build(base / 'with-noise')
             self.assertFalse(any(Path(name).name == '.DS_Store' for name in after))
+            manifest = json.loads(after['BUILD.json'][0])
+            self.assertNotIn('src/.DS_Store', manifest['inputs'])
             self.assertEqual(before, after)
 
 

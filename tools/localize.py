@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 import re
 from render import ROOT, COMMANDS, HOSTS, render_source, relocate_body
-from naming import invocation
+from naming import invocation, product_prose
 
 LOCALES = ROOT / 'src/locales/zh-CN'
 TEMPLATES = ('checklist-template', 'constitution-template', 'plan-template', 'spec-template', 'tasks-template')
@@ -101,6 +101,15 @@ MACHINE_ENUMS = (
 )
 MACHINE_FENCE_LANGUAGES = frozenset(('sh', 'bash', 'shell', 'python', 'py', 'json', 'yaml', 'yml', 'toml'))
 MACHINE_MARKERS = ('EXECUTE_COMMAND', 'LOCALIZATION_REQUIRED')
+SCRIPT_PATH = r'(?<![A-Za-z0-9_./-])[A-Za-z0-9_./-]+\.(?:sh|py)(?![A-Za-z0-9_-])'
+VARIABLE = (r'\$\{?[A-Z][A-Z0-9_]*\}?|'
+            r'(?<![A-Za-z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Za-z0-9_])')
+# Also cover bare, single-word JSON fields in workflow prose. Keep this out
+# of template prose, where "TASKS" can just be an English heading or label.
+SCRIPT_OUTPUT = re.compile(
+    r'(?<![A-Za-z0-9_])(?:REPO_ROOT|BRANCH|FEATURE_DIR|FEATURE_SPEC|IMPL_PLAN|TASKS|'
+    r'TASKS_TEMPLATE|TASKS_TEMPLATE_CONTENT|AVAILABLE_DOCS|TEMPLATE_CONTENT|'
+    r'BRANCH_NAME|FEATURE_NUM)(?![A-Za-z0-9_])')
 
 
 def _machine_atoms(text: str, *, include_contextual_values: bool = False) -> tuple[str, ...]:
@@ -112,7 +121,7 @@ def _machine_atoms(text: str, *, include_contextual_values: bool = False) -> tup
         r'(?<![\w./-])(?:spec|plan|tasks|research|data-model|quickstart|requirements|constitution)\.md\b',
         r'(?<![\w-])sdlc-(?:\d{3}-[a-z0-9-]+|status)\b',
         r'(?<![\w-])--[a-z][a-z0-9-]*',
-        r'\$\{?[A-Z][A-Z0-9_]*\}?|(?<![A-Z0-9_])(?:FEATURE_DIR|FEATURE_SPEC|IMPL_PLAN|AVAILABLE_DOCS|SDLC_HOST|SDLC_PROJECT_ROOT|SDLC_PLUGIN_ROOT|SDLC_FEATURE_DIRECTORY|SDLC_FEATURE)\b',
+        SCRIPT_PATH, VARIABLE,
         r'\bhooks\.(?:before|after)_[a-z0-9_]+\b',
         r'\b(?:T\d{3,}|TXXX|CHK\d{3,}|FR-\d+|SC-\d+)\b',
         r'\[(?:US\d+|P|ID|TaskID|P\?|Story\??)\]',
@@ -149,6 +158,9 @@ def _machine_inline(text: str) -> Counter:
                 in_fence = False; marker = None; indent = ''
             continue
         for raw in re.findall(r'`([^`\n]+)`', line):
+            if '${SDLC_PLUGIN_ROOT' in raw and '/scripts/' in raw and re.search(SCRIPT_PATH, raw):
+                items.append(('script', raw))
+                continue
             atoms = _machine_atoms(raw, include_contextual_values=True)
             if atoms:
                 items.append(atoms)
@@ -246,7 +258,8 @@ def machine_contract(text: str) -> dict:
         'files': Counter(re.findall(r'(?<![\w./-])(?:spec|plan|tasks|research|data-model|quickstart|requirements|constitution)\.md\b', text)),
         'commands': Counter(re.findall(r'(?<![\w-])sdlc-(?:\d{3}-[a-z0-9-]+|status)\b', text)),
         'cli_args': Counter(re.findall(r'(?<![\w-])--[a-z][a-z0-9-]*', text)),
-        'variables': Counter(re.findall(r'\$\{?[A-Z][A-Z0-9_]*\}?|(?<![A-Z0-9_])(?:FEATURE_DIR|FEATURE_SPEC|IMPL_PLAN|AVAILABLE_DOCS|SDLC_HOST|SDLC_PROJECT_ROOT|SDLC_PLUGIN_ROOT|SDLC_FEATURE_DIRECTORY|SDLC_FEATURE)\b', text)),
+        'scripts': Counter(re.findall(SCRIPT_PATH, text)),
+        'variables': Counter(re.findall(VARIABLE, text)),
         'hook_keys': Counter(re.findall(r'\bhooks\.(?:before|after)_[a-z0-9_]+\b', text)),
         'json_keys': Counter(re.findall(r'"([A-Za-z_][A-Za-z0-9_-]*)"\s*:', text)),
         'machine_markers': Counter(re.findall(
@@ -262,7 +275,10 @@ def machine_contract(text: str) -> dict:
 
 
 def validate_translation_contract(name: str, source: str, translated: str) -> None:
-    if machine_contract(source) != machine_contract(translated):
+    # Exchanging TASKS_TEMPLATE_CONTENT and its fallback TASKS_TEMPLATE can
+    # leave the global counts unchanged while reversing the instructions.
+    if (machine_contract(source) != machine_contract(translated)
+            or SCRIPT_OUTPUT.findall(source) != SCRIPT_OUTPUT.findall(translated)):
         raise LocalizationError('Workflow machine/structure contract changed: ' + name)
     if not re.search(r'[\u4e00-\u9fff]', translated):
         raise LocalizationError('Missing Chinese workflow prose: ' + name)
@@ -316,18 +332,46 @@ def translate_body(name: str, host: str) -> str:
     return result
 
 
+def source_description(name: str) -> str:
+    """A shared entry must describe the same command on every host."""
+    raw = (ROOT / 'src/upstream/templates/commands' / (name + '.md')).read_text(encoding='utf-8')
+    descriptions = set()
+    for host in HOSTS:
+        value = render_source(raw, name, host)[0].get('description')
+        if not isinstance(value, str) or not value.strip():
+            raise LocalizationError('Missing source description: ' + name)
+        descriptions.add(product_prose(value))
+    if len(descriptions) != 1:
+        raise LocalizationError('Host descriptions diverged: ' + name)
+    return descriptions.pop()
+
+
+def _description(name: str, record: dict, original: str) -> dict:
+    metadata = record.get('metadata')
+    entry = metadata.get('description') if isinstance(metadata, dict) else None
+    if (not isinstance(entry, dict) or not original or entry.get('source') != original
+            or not isinstance(entry.get('zh_CN'), str)):
+        raise LocalizationError('Missing/stale metadata translation: ' + name + '/description')
+    validate_translation_contract(name + '/description', original, entry['zh_CN'])
+    return entry
+
+
+def _description_digest(name: str, record: dict, entry: dict) -> str:
+    """Tie the two published description inputs to the reviewed workflow pair."""
+    inputs = [name, record.get('source_sha256'), record.get('translation_sha256'),
+              entry['source'], entry['zh_CN']]
+    return sha(json.dumps(inputs, ensure_ascii=False, separators=(',', ':')))
+
+
 def translated_metadata(name: str, source_meta: dict) -> dict:
+    # Unpublished argument hints remain outside the translation contract.
     record = catalog()['commands'][name]
-    meta = dict(source_meta)
-    # Generated entries no longer publish UI hints. Do not make an unused
-    # upstream hint a localization gate; raw source metadata remains verified.
-    expected = {k: source_meta[k] for k in ('description',) if k in source_meta}
-    for key, original in expected.items():
-        entry = record.get('metadata', {}).get(key)
-        if not entry or entry.get('source') != original or not entry.get('zh_CN'):
-            raise LocalizationError('Missing/stale metadata translation: ' + name + '/' + key)
-        meta[key] = entry['zh_CN']
-    return meta
+    entry = _description(name, record, source_meta.get('description'))
+    reviewer = entry.get('reviewer')
+    if (not isinstance(reviewer, str) or not reviewer.strip()
+            or entry.get('review_sha256') != _description_digest(name, record, entry)):
+        raise LocalizationError('Unreviewed or stale description: ' + name)
+    return dict(source_meta, description=entry['zh_CN'])
 
 
 
@@ -396,6 +440,7 @@ def precheck_review(name: str, *, is_resource: bool = False, is_presentation: bo
         source = canonical_source(name)
         translated = (LOCALES / 'workflows' / (name + '.md')).read_text(encoding='utf-8')
         validate_translation_contract(name, source, translated)
+        _description(name, catalog()['commands'][name], source_description(name))
         kind = 'command'
     return {
         'status': 'PASS', 'kind': kind, 'name': name,
@@ -513,11 +558,7 @@ def check_all() -> dict:
     for name in COMMANDS:
         for host in HOSTS:
             translate_body(name, host)
-            from naming import product_prose
-            meta,_ = render_source((ROOT/'src/upstream/templates/commands'/(name+'.md')).read_text(),name,host)
-            for key in ('description','argument-hint'):
-                if key in meta:meta[key]=product_prose(meta[key])
-            translated_metadata(name,meta)
+        translated_metadata(name, {'description': source_description(name)})
         checked.append(name)
     return {'status': 'PASS', 'locale': 'zh-CN', 'commands': checked, 'templates': list(TEMPLATES), 'fragments': ['requirements'],
             'scope': 'source freshness, reviewed bytes and localization-contract-v2 machine/structure checks; not proof of model behavior'}
@@ -555,17 +596,14 @@ def record_review(name: str, reviewer: str, *, is_resource: bool = False, is_pre
         rec = dict(data['commands'][name])
         source = canonical_source(name)
         text = (LOCALES / 'workflows' / (name + '.md')).read_text(encoding='utf-8')
-        rec.update(source_sha256=sha(source),translation_sha256=sha(text),status='reviewed',reviewer=reviewer)
-        validate_translation(name,source,text,rec)
-        # Changed metadata requires deliberate source/value editing too; do not
-        # silently attach an old Chinese description to a new English meaning.
-        from naming import product_prose
-        original,_ = render_source((ROOT / 'src/upstream/templates/commands' / (name+'.md')).read_text(),name,'claude')
-        for key in ('description',):
-            if key in original:
-                entry = rec.get('metadata',{}).get(key,{})
-                if entry.get('source') != product_prose(original[key]) or not entry.get('zh_CN'):
-                    raise LocalizationError('Review changed metadata before recording: ' + name + '/' + key)
+        # Preserve the body review attribution on a description-only refresh.
+        if (rec.get('source_sha256') != sha(source) or rec.get('translation_sha256') != sha(text)
+                or rec.get('status') != 'reviewed' or not rec.get('reviewer')):
+            rec.update(source_sha256=sha(source), translation_sha256=sha(text),
+                       status='reviewed', reviewer=reviewer)
+        validate_translation(name, source, text, rec)
+        entry = _description(name, rec, source_description(name))
+        entry.update(review_sha256=_description_digest(name, rec, entry), reviewer=reviewer)
         data['commands'][name] = rec
     (LOCALES / 'catalog.json').write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     return rec

@@ -17,6 +17,10 @@ import sys
 import tempfile
 from typing import Any, Iterator
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/python"))
+from project_status import checkboxes
+from sdlc_store import resolve as resolve_store, write_lock
+
 
 TOP = {"format_version", "operation_id", "project", "kind", "source", "source_files",
        "source_notice", "observed_code", "targets", "draft_files", "items", "task_mapping",
@@ -26,9 +30,7 @@ DISPOSITIONS = {"assigned", "shared", "baseline", "deferred", "excluded"}
 SHA = re.compile(r"^[0-9a-f]{64}$")
 KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 ANCHOR = re.compile(r"^(?:NFR|FR|SC|US|CHK)-?\d+[A-Za-z0-9_-]*$|^T\d{3,}$")
-BOX = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+")
-TASK = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+(T\d{3,})\b")
-CHECKLIST = re.compile(r"^\s*[-*+]\s+\[([ xX])\]\s+(CHK-?\d+[A-Za-z0-9_-]*)(?![A-Za-z0-9_-])")
+CHECKLIST = re.compile(r"^(CHK-?\d+[A-Za-z0-9_-]*)(?![A-Za-z0-9_-])")
 
 
 class CutError(Exception):
@@ -155,23 +157,26 @@ def scope(project: Path, kind: str, operation: Path) -> Path:
 @contextlib.contextmanager
 def locked(project: Path, kind: str, operation: Path) -> Iterator[None]:
     root = scope(project, kind, operation)
-    if kind == "feature":
-        root.mkdir(exist_ok=True)
-    check(root.is_dir() and not root.is_symlink(), "CUT 锁目录无效")
-    lock = root / ".apply.lock"
-    check(not lock.is_symlink(), "CUT 锁为链接")
-    with lock.open("a+b") as stream:
-        fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
-        try:
+    # Always acquire the store before the legacy CUT lock. Intake has no store.
+    with write_lock(project / ".sdlc") if kind == "feature" else contextlib.nullcontext():
+        if kind == "feature":
+            root.mkdir(exist_ok=True)
+        check(root.is_dir() and not root.is_symlink(), "CUT 锁目录无效")
+        lock = root / ".apply.lock"
+        check(not lock.is_symlink(), "CUT 锁为链接")
+        with lock.open("a+b") as stream:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
             yield
-        finally:
-            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
 def regular_tree(root: Path) -> dict[str, Path]:
     check(root.is_dir() and not root.is_symlink(), f"目录无效：{root}")
     result: dict[str, Path] = {}
-    for here, dirs, files in os.walk(root, followlinks=False):
+
+    def unavailable(error: OSError) -> None:
+        raise CutError(f"无法完整枚举目录：{error}") from error
+
+    for here, dirs, files in os.walk(root, followlinks=False, onerror=unavailable):
         parent = Path(here)
         for name in dirs:
             check(not (parent / name).is_symlink(), f"目录链接不受支持：{parent / name}")
@@ -382,9 +387,45 @@ def existing_feature_ops(project: Path, source_rel: str) -> list[tuple[Path, dic
         check(record.get("project") == str(project) and record.get("kind") == "feature" and
               record.get("operation_id") == child.name, f"CUT 操作身份冲突：{child}")
         receipt = load_json(child / "receipt.json") if (child / "receipt.json").exists() else None
+        # Preserve legacy drafts that could never pass schema(). A receipt,
+        # even a partial one, always requires the original operation.
+        if receipt is None and not KEY.fullmatch(child.name):
+            continue
         if isinstance(record.get("source"), dict) and record["source"].get("directory") == source_rel:
             matches.append((child, record, receipt))
     return matches
+
+
+def is_source_notice(path: Path) -> bool:
+    # A successor's cut.md starts with sdlc-cut-origin, so it can itself be split.
+    return (path.name.startswith("cut") and path.suffix == ".md" and path.is_file()
+            and raw_file(path).startswith(b"<!-- sdlc-cut-source "))
+
+
+def imported_operation(project: Path, source: Path) -> dict[str, Any] | None:
+    notices = [path for path in source.iterdir() if is_source_notice(path)]
+    if not notices:
+        return None
+    # An imported source can carry the notice but not the private operation.
+    # Only look up a known authority, never follow a path from the notice.
+    error = "来源已有拆分说明，无法唯一核实已完成回执；请核对既有后继，不能再次拆分"
+    authority = resolve_store(project)["AUTHORITY_DIR"]
+    check(len(notices) == 1 and authority and Path(authority).name == ".sdlc", error)
+    original = Path(authority).parent
+    check(original != project, error)
+    no_links(original, original / ".sdlc/cuts")
+    matches = existing_feature_ops(original, source.relative_to(project).as_posix())
+    check(len(matches) == 1, error)
+    operation, record, receipt = matches[0]
+    check(receipt and receipt.get("applied_at"), error)
+    inspect_receipt(operation, record, receipt, original)
+    notice = notices[0]
+    check_marker(notice, marker(record, None, operation, original))
+    check(record["source_notice"]["path"] == notice.relative_to(project).as_posix()
+          and record["source_notice"]["sha256"] == file_digest(notice), error)
+    return {"command": "inspect", "status": "already_applied", "operation_directory": str(operation),
+            "targets": record["targets"], "errors": [], "limitations": [
+                "已按权威库原回执核实拆分；未核验当前副本后继材料的完整性"]}
 
 
 def same_inventory(old: list[Any], new: list[Any]) -> bool:
@@ -462,21 +503,26 @@ def inspect(args: argparse.Namespace) -> dict[str, Any]:
         args.source = [project_argument(project, name, "source") for name in args.source]
     args.observe_code = [project_argument(project, name, "observe-code") for name in args.observe_code]
     operation = within(project, args.workspace, "workspace")
+    check(KEY.fullmatch(operation.name), "operation_id 须以英文字母开头，后接字母、数字、下划线或连字符；请用合规的新目录重新 inspect", 2)
     scope(project, args.kind, operation)
     if args.kind == "feature":
         check(len(args.source) == 1 and args.source[0] != "-", "feature 只接受一个来源目录", 2)
         source = within(project, args.source[0], "source")
-        check(source.is_dir(), "正式来源不存在", 2)
+        check(source.is_dir() and source.parent == project / ".sdlc/specs", "正式来源须为 .sdlc/specs 的直接子目录", 2)
         source_rel = source.relative_to(project).as_posix()
         with locked(project, "feature", operation):
             matches = existing_feature_ops(project, source_rel)
             check(len(matches) <= 1, "同一正式来源存在多个 CUT 操作；需人工核查")
-            if matches:
+            if matches and matches[0][2] is not None:
                 old_op, old, receipt = matches[0]
-                if receipt:
-                    inspect_receipt(old_op, old, receipt, project)
-                    return {"command": "inspect", "status": "already_applied" if receipt.get("applied_at") else "resume_required",
-                            "operation_directory": str(old_op), "targets": old.get("targets", []), "errors": [], "limitations": []}
+                inspect_receipt(old_op, old, receipt, project)
+                return {"command": "inspect", "status": "already_applied" if receipt.get("applied_at") else "resume_required",
+                        "operation_directory": str(old_op), "targets": old.get("targets", []), "errors": [], "limitations": []}
+            previous = imported_operation(project, source)
+            if previous:
+                return previous
+            if matches:
+                old_op, old, _ = matches[0]
                 if old_op != operation:
                     return {"command": "inspect", "status": "existing_preview", "operation_directory": str(old_op),
                             "targets": old.get("targets", []), "errors": [], "limitations": []}
@@ -617,6 +663,8 @@ def source_files(record: dict[str, Any], project: Path, operation: Path, receipt
             if notice_path.exists():
                 check(file_digest(notice_path) == notice["sha256"], "来源说明已被外部修改")
                 actual.pop(notice_path.relative_to(source_dir).as_posix(), None)
+        check(not any(is_source_notice(p) for p in actual.values() if p.parent == source_dir),
+              "来源已有拆分说明；请重新 inspect 并核对既有后继")
         expected_paths = {p.relative_to(project).as_posix() for p in actual.values()}
     else:
         for inp in source["inputs"]:
@@ -805,9 +853,9 @@ def source_ref(value: Any, sources: dict[str, tuple[dict[str, Any], bytes]], lab
 
 
 def check_items(record: dict[str, Any], sources: dict[str, tuple[dict[str, Any], bytes]],
-                targets: dict[str, Path]) -> tuple[set[str], set[tuple[str, int | str | None, str]]]:
+                targets: dict[str, Path]) -> dict[tuple[str, int | str | None, str], set[str]]:
     ids: set[str] = set()
-    refs: set[tuple[str, int | str | None, str]] = set()
+    refs: dict[tuple[str, int | str | None, str], set[str]] = {}
     for item in record["items"]:
         object_fields(item, {"id", "source_ref", "kind", "targets", "disposition", "reason"}, "item")
         name = nonempty(item["id"], "item.id")
@@ -816,7 +864,6 @@ def check_items(record: dict[str, Any], sources: dict[str, tuple[dict[str, Any],
         check(item["kind"] in KINDS and item["disposition"] in DISPOSITIONS,
               f"item 类别或处置无效：{name}", 2)
         ref = source_ref(item["source_ref"], sources, f"item {name}")
-        refs.add((ref[0], ref[1], item["kind"]))
         values = array(item["targets"], f"item {name}.targets")
         check(len(values) == len(set(values)) and all(x in targets for x in values), f"item {name} 目标无效")
         if item["disposition"] in ("assigned", "deferred", "baseline"):
@@ -826,66 +873,31 @@ def check_items(record: dict[str, Any], sources: dict[str, tuple[dict[str, Any],
         if item["kind"] == "task" and item["disposition"] == "assigned":
             check(len(values) == 1, f"建设任务 {name} 不能重复分配")
         nonempty(item["reason"], f"item {name}.reason")
-    return ids, refs
+        assigned = refs.setdefault((*ref, item["kind"]), set())
+        if item["disposition"] != "excluded":
+            assigned.update(values)
+    return refs
 
 
 def boxes(text: str, task_mode: bool) -> list[dict[str, Any]]:
     result = []
-    fence = None
-    comment = False
-    example_level = None
-    for number, raw in enumerate(text.splitlines(), 1):
-        if fence is not None:
-            stripped = raw.lstrip()
-            opening = re.match(r"^(`{3,}|~{3,})", stripped)
-            if opening:
-                token = opening.group(1)
-                if (token[0] == fence[0] and len(token) >= fence[1]
-                        and not stripped[opening.end():].strip()):
-                    fence = None
-            continue
-        visible = []
-        pos = 0
-        while pos < len(raw):
-            if comment:
-                end = raw.find("-->", pos)
-                if end < 0:
-                    break
-                comment = False
-                pos = end + 3
-            else:
-                start = raw.find("<!--", pos)
-                if start < 0:
-                    visible.append(raw[pos:])
-                    break
-                visible.append(raw[pos:start])
-                comment = True
-                pos = start + 4
-        line = "".join(visible)
-        stripped = line.lstrip()
-        opening = re.match(r"^(`{3,}|~{3,})", stripped)
-        if opening:
-            token = opening.group(1)
-            fence = (token[0], len(token))
-            continue
-        heading = re.match(r"^(#{1,6})\s+(.+)", line)
-        if heading:
-            level = len(heading.group(1))
-            if example_level is not None and level <= example_level:
-                example_level = None
-            if re.match(r"^(?:\d+[.)]\s*)?(?:parallel\s+examples?|usage\s+examples?|Examples?|示例|用法示例|并行示例)(?:\s|:|：|$)",
-                        heading.group(2).strip(), re.I):
-                example_level = level
-            continue
-        if example_level is not None:
-            continue
-        match = BOX.match(line)
-        if not match:
-            continue
-        anchored = (TASK if task_mode else CHECKLIST).match(line)
-        result.append({"line": number, "anchor": anchored.group(2) if anchored else None,
-                       "checked": match.group(1).lower() == "x"})
+    for number, checked, label, task_id in checkboxes(text.removeprefix("\ufeff")):
+        anchor = task_id
+        if not task_mode:
+            checklist = CHECKLIST.match(label)
+            anchor = checklist[1] if checklist else None
+        result.append({"line": number, "anchor": anchor, "checked": checked})
     return result
+
+
+def check_box_ids(rows: list[dict[str, Any]], category: str, label: str) -> None:
+    # Preserve the original IDs for references, but compare task numbers as STATUS does.
+    try:
+        ids = [int(row["anchor"][1:]) if category == "task" else row["anchor"]
+               for row in rows if row["anchor"]]
+    except ValueError as exc:
+        raise CutError(f"{label} 任务编号无效") from exc
+    check(len(ids) == len(set(ids)), f"{label} {category} ID 重复")
 
 
 def check_carryover(record: dict[str, Any], sources: dict[str, tuple[dict[str, Any], bytes]],
@@ -916,7 +928,7 @@ def check_carryover(record: dict[str, Any], sources: dict[str, tuple[dict[str, A
 
 def check_mappings(record: dict[str, Any], operation: Path,
                    sources: dict[str, tuple[dict[str, Any], bytes]], targets: dict[str, Path],
-                   item_refs: set[tuple[str, int | str | None, str]],
+                   item_refs: dict[tuple[str, int | str | None, str], set[str]],
                    carryovers: dict[str, tuple[str, int | str | None, set[str]]]) -> None:
     source_boxes: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for fid, (entry, data) in sources.items():
@@ -929,9 +941,7 @@ def check_mappings(record: dict[str, Any], operation: Path,
                 source_boxes[(fid, category)] = boxes(data.decode("utf-8"), category == "task")
             except UnicodeError as exc:
                 raise CutError(f"任务或清单不是 UTF-8：{path}") from exc
-    for (fid, category), rows in source_boxes.items():
-        ids = [x["anchor"] for x in rows if x["anchor"]]
-        check(len(ids) == len(set(ids)), f"来源 {fid} {category} ID 重复")
+            check_box_ids(source_boxes[(fid, category)], category, f"来源 {fid}")
     covered: set[tuple[str, str, int]] = set()
     dest_cache: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for draft in record["draft_files"]:
@@ -944,8 +954,7 @@ def check_mappings(record: dict[str, Any], operation: Path,
                                                          category == "task")
             except UnicodeError as exc:
                 raise CutError(f"目标任务或清单不是 UTF-8：{draft_name}") from exc
-            ids = [x["anchor"] for x in dest_cache[(key, name, category)] if x["anchor"]]
-            check(len(ids) == len(set(ids)), f"后继 {key}/{name} {category} ID 重复")
+            check_box_ids(dest_cache[(key, name, category)], category, f"后继 {key}/{name}")
     checked_destinations: set[tuple[str, str, str, int]] = set()
     for category, rows in (("task", record["task_mapping"]), ("checklist", record["checklist_mapping"])):
         for row in rows:
@@ -961,8 +970,11 @@ def check_mappings(record: dict[str, Any], operation: Path,
             covered.add(identity)
             bool_value(row["source_checked"], f"{category}_mapping.source_checked")
             check(row["source_checked"] == source_box["checked"], f"{category}_mapping 来源勾选值不符")
-            check((fid, locator, category) in item_refs or (fid, source_box["line"], category) in item_refs,
-                  f"来源 {category} 条目缺少 items 处置：{fid}/{locator}")
+            # One source row can carry several obligations. A shared item and
+            # separately assigned pieces both contribute to the target set.
+            assigned = [item_refs[(fid, key, category)] for key in (source_box["line"], source_box["anchor"])
+                        if key is not None and (fid, key, category) in item_refs]
+            check(assigned, f"来源 {category} 条目缺少 items 处置：{fid}/{locator}")
             nonempty(row["reason"], f"{category}_mapping.reason")
             carry = array(row["carryover_ids"], f"{category}_mapping.carryover_ids")
             check(len(carry) == len(set(carry)) and all(x in carryovers for x in carry),
@@ -1006,9 +1018,8 @@ def check_mappings(record: dict[str, Any], operation: Path,
                     check(any(key in carryovers[carry_id][2] for carry_id in carry),
                           f"后继 {key}/{name} 已勾选条目缺少适用的 carryover")
                     checked_destinations.add((key, name, category, found_dest[0]["line"]))
-            if not destinations:
-                item = [x for x in record["items"] if x["kind"] == category and x["source_ref"] == row["source_ref"]]
-                check(item and item[0]["disposition"] == "excluded", "无目标的 mapping 须有明确排除决定")
+            check({dest["target"] for dest in destinations} == set().union(*assigned),
+                  f"{category}_mapping 的后继目标与 items 处置不符：{fid}/{locator}")
     for (fid, category), rows in source_boxes.items():
         for row in rows:
             check((fid, category, row["line"]) in covered,
@@ -1099,7 +1110,7 @@ def validate_bundle(operation: Path, receipt: Any = None) -> tuple[dict[str, Any
     if receipt:
         bind_receipt(receipt, intended)
     check_output_state(record, project, operation, targets, receipt)
-    _, item_refs = check_items(record, sources, targets)
+    item_refs = check_items(record, sources, targets)
     carry_ids = check_carryover(record, sources, targets)
     check_mappings(record, operation, sources, targets, item_refs, carry_ids)
     check_dependencies(record, targets)

@@ -19,8 +19,9 @@
 | 插件打包与来源记录 | 三个原生清单选择同一组 14 个共享入口，其中 CUT、REFINE 与 LOOP 独立于上游命令 |
 
 `check-prerequisites.sh`、`resolve-template.sh` 除标记路径迁移外与上游逐字节一致。
-`setup-plan.sh` 增加精确验证的资料库锁包装，其余正文保持一致。`common.sh`、`create-new-feature.sh` 和一处 setup-tasks 诊断
-使用明确检查的补丁锚点。含章节替换逻辑的上游解析器在 Bash 脚本旁加载
+`setup-plan.sh` 增加精确验证的资料库锁包装，其余正文保持一致。`common.sh`、`create-new-feature.sh` 和 `setup-tasks.sh`
+使用明确检查的补丁锚点。适配层无法定位资料库或插件根时返回错误，不能当成没有覆盖模板。
+TASK 的模板路径与内容使用同一次资料库绑定，仍允许上游规定的模板缺失处理。含章节替换逻辑的上游解析器在 Bash 脚本旁加载
 `markdown_sections.py`。包内沿用上游独立安装的目录布局，保留该处理器的原始字节。
 默认工程验证配置继续使用空的 presets 和 extensions 清单。
 

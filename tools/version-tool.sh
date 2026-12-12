@@ -160,4 +160,4 @@ git diff --check
 
 trap - ERR INT TERM
 printf 'Version ready: %s\n' "$TARGET"
-printf 'Run full verification before release: uv run --locked python -B -m unittest discover -s tests -v\n'
+printf 'Run full verification before release: uv run --locked python -B tools/verify.py --upstream "$UPSTREAM" --baselines "$BASELINES" --evidence "$EVIDENCE"\n'

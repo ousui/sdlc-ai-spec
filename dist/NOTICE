@@ -4,8 +4,8 @@ Declared repository: https://github.com/goedgecloud/sdlc-ai-spec
 
 Based on Spec Kit by GitHub, Inc.
 Source: https://github.com/github/spec-kit
-Upstream release: v1.0.5
-Upstream commit: a4e25ce6b96dc8e85f84206c6a54353fa9c5260b
+For the exact upstream release and commit, see UPSTREAM.json in the
+distributed package or upstream.lock.json in the source repository.
 License: MIT (the original copyright and permission notice are in LICENSE).
 
 The original English command content and upstream attribution are retained.

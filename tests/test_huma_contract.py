@@ -9,6 +9,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,9 @@ HOSTS = ('codex', 'claude', 'cursor')
 NEW = 'sdlc-210-huma'
 OLD = 'sdlc-320-huma'
 UNAPPROVED = 'sdlc-510-huma'
+loader_spec = importlib.util.spec_from_file_location('huma_loader', PACKAGE/'scripts/python/load_workflow.py')
+loader = importlib.util.module_from_spec(loader_spec)
+loader_spec.loader.exec_module(loader)
 
 
 class HumaContractTests(unittest.TestCase):
@@ -39,9 +44,6 @@ class HumaContractTests(unittest.TestCase):
         ])
 
     def test_all_hosts_load_210_and_reject_legacy_and_unapproved_ids(self):
-        spec = importlib.util.spec_from_file_location('huma_loader', PACKAGE/'scripts/python/load_workflow.py')
-        loader = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(loader)
         for host in HOSTS:
             with self.subTest(host=host):
                 body = loader.load(PACKAGE, host, NEW)
@@ -73,7 +75,7 @@ class HumaContractTests(unittest.TestCase):
                     else:
                         self.assertNotEqual(result.returncode, 0)
 
-    def test_checklist_needs_plan_but_not_tasks_and_does_not_add_task_gate(self):
+    def test_checklist_needs_spec_and_nonempty_plan_but_does_not_add_task_gate(self):
         for host in HOSTS:
             with self.subTest(host=host), tempfile.TemporaryDirectory(prefix='huma-context-') as temp:
                 project = Path(temp)
@@ -85,17 +87,31 @@ class HumaContractTests(unittest.TestCase):
                 (feature/'spec.md').write_text('# Synthetic specification\n')
                 env = {k:v for k,v in os.environ.items() if not k.startswith(('SDLC_', 'SPECIFY_', 'PYTHON'))}
                 env['SDLC_HOST'] = host
-                command = ['bash', str(PACKAGE/'scripts/bash/check-prerequisites.sh'),
-                           '--json', '--template', 'checklist-template']
+                body = loader.load(PACKAGE, host, NEW)
+                options, = re.findall(r'/scripts/bash/check-prerequisites\.sh" ([^`\n]+)`', body)
+                args = shlex.split(options)
+                self.assertEqual(args, ['--json', '--require-spec', '--template', 'checklist-template'])
+                command = ['bash', str(PACKAGE/'scripts/bash/check-prerequisites.sh'), *args]
                 result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=10)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(invocation('plan', host), result.stderr)
+                (feature/'plan.md').touch()
+                result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('plan.md is empty', result.stderr)
                 (feature/'plan.md').write_text('# Synthetic plan\n')
+                (feature/'spec.md').unlink()
+                result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(invocation('specify', host), result.stderr)
+                # HUMA checks existence only. A successful preflight is not a quality decision.
+                (feature/'spec.md').touch()
                 result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(NEW, json.loads(result.stdout)['TEMPLATE_CONTENT'])
                 self.assertFalse((feature/'tasks.md').exists())
                 self.assertFalse((feature/'checklists').exists())
+                (feature/'spec.md').write_text('# Synthetic specification\n')
                 # TASK's setup script keeps its original behavior, whether no
                 # checklist exists or a reviewer-owned checklist is unchecked.
                 setup = ['bash', str(PACKAGE/'scripts/bash/setup-tasks.sh'), '--json']

@@ -80,6 +80,8 @@ INIT 不新建需求或 `feature.json`；明确选择导入时可以复制已有
 人工创建的 `.sdlc/memory`、已有 `specs` 和有效的 `feature.json` 当前选择都可以保留。
 `init-options.json` 只补缺失 key；已有值和未知配置 key 不会被静默替换。如果显式指定的
 编号策略与已有配置冲突，初始化会停止，而不是重新配置项目。
+补缺只向校验通过的 JSON 对象追加缺失成员，保留已有数字的原文，包括长小数和指数。
+遇到非 JSON 数字 `NaN`、`Infinity` 或 `-Infinity` 时停止，保留原文件。
 配置候选与普通读取保持相同校验：`feature_numbering` 优先，其缺失时兼容
 `branch_numbering`，两者均缺失时默认 `sequential`。显式非法的现代字段不能由旧值替代；
 非法候选在发布前拒绝，保留原配置和 prepared 事务。
@@ -87,7 +89,8 @@ INIT 不新建需求或 `feature.json`；明确选择导入时可以复制已有
 已有 `.specify`、legacy Runtime/工具目录、无法识别的 `.sdlc` 顶层条目、无效 JSON、
 非 sh profile、未知 layout 版本、错误文件类型和 symlink 都会停止并要求审查。本能力
 刻意不是 legacy 数据迁移工具。不要删除数据，也不要换另一个初始化器来绕过错误。
-`workspaces` 和 `transactions` 是可选目录；缺失时不强制创建，存在时必须为目录。
+`workspaces`、`transactions` 和 `cuts` 是可选目录，缺失时不创建，存在时必须为目录。
+无论 CUT 处于预览、部分发布或已发布状态，INIT 都保留其操作记录、回执和后继文档。
 预览、补缺、`unchanged` 返回及 pending 续跑均检查类型，持锁后在发布前复验；
 冲突时报告具体路径，保留用户对象和 pending，不删除、转换对象或宣称初始化成功。
 本地 I/O 失败可能留下部分新建文件；已有文档永远不能作为 reset 目标。修复 I/O 问题后
@@ -101,6 +104,12 @@ INIT 不新建需求或 `feature.json`；明确选择导入时可以复制已有
 目录发布前进程退出时，不会产生本地 `.sdlc`，重试重新发现并读取来源；进程退出可能
 留下同级 `.sdlc-init-*` 临时目录，它不参与资料库发现或导入，也不会在重试时被递归
 清除。确认其中没有需要保留的数据后才可人工清理。目录发布后退出则使用已保存意图续跑。
+若进程在发布文件后、移除临时硬链接前退出，确认原写入者已退出后，可用
+`sdlc_store.py recover-lock` 处理遗留锁，再按原选择重试。仅当导入意图匹配且唯一
+临时文件与预期目标位于同一目录、指向同一文件、恰有两个链接且字节吻合时，INIT 才会
+持锁复核并移除临时名称，保留目标文件。同一上游版本的新本地迭代可续办旧迭代的
+配置发布，沿用原生成版本，其余字段和字节布局仍须一致。预览不清理。归属不明时按报错路径人工核查，
+不要按名称前缀批量删除。
 恢复时 `imported` 只列本次真实创建的文件，已有选定文件单列为 `preserved_imports`。
 选定 seed 的每个文件叶子及其父目录都须通过类型检查；目录不能被认作已保留的文件。
 类型冲突期间保留用户对象及 pending；修正后继续使用已保存的字节，不重新读取已变化
@@ -144,8 +153,12 @@ python3 -I -B "$SDLC_PLUGIN_ROOT/scripts/python/init_project.py" \
 文件系统不支持时明确失败，不退回可能替换现有目录的操作。普通初始化与已有库补缺不依赖该操作。
 
 成功时 stdout 是一个 JSON 对象，包含 `status`、`dry_run`、选定路径、
-created/updated/preserved 路径以及 warnings；发现和待选择结果只包含绑定与选择信息。`constitution_provenance` 会报告
-`recorded`、`would_record`、`preserved`、`imported`、`not_recorded` 或 `unavailable`，但不会把
+created/updated/preserved 路径以及 warnings；发现和待选择结果只包含绑定与选择信息。
+预览的 `binding` 使用选定模式和目标路径，`local_exists` 仍表示当前是否已有本地副本。
+`constitution_source` 报告本次操作，按来源分别为 `plugin-template`、`project-override`
+或 `authority-import`，沿用已有宪法时为 `preserved`。
+`constitution_provenance` 会报告
+`recorded`、`would_record`、`preserved`、`imported`、`would_import`、`not_recorded` 或 `unavailable`，但不会把
 可选 sidecar 变成核心流程门禁。失败时以非零退出码和 stderr 错误结束；失败调用或
 `--dry-run` 都不等于项目已完成初始化。
 

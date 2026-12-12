@@ -1,5 +1,6 @@
 """Upgrade candidates fail closed; accepted source and dist remain untouched."""
 from __future__ import annotations
+import copy
 import json
 from pathlib import Path
 import os
@@ -13,23 +14,200 @@ from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 from upgrade import (source_digest,candidate_lock,check_accept,blob,prepare,product_version,
-                     promote_unreleased_changelog,
-                     VERIFICATION_CONTRACT_VERSION,REQUIRED_VERIFICATION_GROUPS)
+                     promote_unreleased_changelog,inventory,required_items,NOT_PERFORMED,checked_index_tree,
+                     validate_verification_report,VERIFICATION_CONTRACT_VERSION,REQUIRED_VERIFICATION_GROUPS)
+from verify import run_tests, digest, verify
+from differential import differential_cases
 from port import replace_once,function
 
 class UpgradeTests(unittest.TestCase):
-    def complete_report(self, digest: str, upstream_sha: str) -> dict:
-        checks=[{'group':group,'item':'fixture','result':'PASS'}
-                for group in sorted(REQUIRED_VERIFICATION_GROUPS)]
+    def complete_report(self, candidate: Path, head: str) -> dict:
+        # Synthetic test module and real runner output, including a skipped subtest.
+        fixture = '''import unittest
+class Example(unittest.TestCase):
+    def test_one(self):
+        self.assertTrue(True)
+    def test_two(self):
+        with self.subTest(case="unavailable"):
+            self.skipTest("fixture")
+'''
+        (candidate/'tests').mkdir()
+        (candidate/'tests/test_example.py').write_text(fixture)
+        scope = {'__name__': 'test_example'}
+        exec(fixture, scope)
+        suite = unittest.TestLoader().loadTestsFromTestCase(scope['Example'])
+        rows = []
+        result = run_tests(suite, candidate.parent, lambda **row: rows.append(row))
+        self.assertTrue(result.wasSuccessful())
+        self.assertEqual([row['method'] for row in rows], ['test_example.Example.test_one',
+                                                            'test_example.Example.test_two'])
+        self.assertTrue(all(row['seconds'] >= 0 for row in rows))
+        self.assertEqual(rows[0]['skips'], [])
+        self.assertEqual(rows[1]['skips'], [
+            {'id': "test_example.Example.test_two (case='unavailable')", 'reason': 'fixture'}])
+        raw = candidate.parent/'unit-tests.txt'
+        cases = [{'host':h,'case':case,'result':'PASS'} for h in ('codex','claude','cursor')
+                 for case, _, _ in differential_cases()]
+        diff = candidate.parent/'differential-tests.json'
+        diff.write_text(json.dumps(cases))
+        for file in ('upstream.lock.json','plugin-metadata.json'):
+            shutil.copyfile(ROOT/file,candidate/file)
+        for path in ('tools','dist'):
+            shutil.copytree(ROOT/path,candidate/path,ignore=shutil.ignore_patterns('__pycache__'))
+        lock = json.loads((candidate/'upstream.lock.json').read_text())
+        meta = json.loads((candidate/'plugin-metadata.json').read_text())
+        distribution = inventory(candidate/'dist')
+        expected = required_items(candidate,lock,distribution,2)
+        checks=[{'group':group,'item':item,'result':'PASS'}
+                for group, items in expected.items() for item in sorted(items)]
         return {
             'verification_contract_version': VERIFICATION_CONTRACT_VERSION,
             'status':'PASS', 'scope':'fixture verification contract',
-            'source_digest':digest, 'upstream_sha':upstream_sha,
-            'unit_test_methods':1, 'runtime_test_methods':1, 'differential_cases':1,
+            'source_sha':head, 'source_digest':source_digest(candidate), 'upstream_sha':lock['commit'],
+            'product_version':meta['version'], 'declared_repository':meta['repository'],
+            'author':meta['author']['name'], 'unit_log_sha256':digest(raw),'differential_log_sha256':digest(diff),
+            'unit_test_methods':2, 'runtime_test_methods':2, 'unit_test_skips':1, 'differential_cases':len(cases),
             'environment':{'python':'Python fixture','platform':'fixture','bash':'bash fixture'},
-            'checks':checks, 'distribution_inventory':{'README.md':{'sha256':'0'*64,'mode':'0o644'}},
-            'not_performed':[],
+            'checks':checks, 'distribution_inventory':distribution, 'not_performed':list(NOT_PERFORMED),
         }
+
+    def test_full_group_names_do_not_substitute_for_complete_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            candidate = root/'candidate'
+            candidate.mkdir()
+            report = self.complete_report(candidate,'a'*40)
+            def validate(data):
+                validate_verification_report(data,report['source_digest'],report['upstream_sha'],
+                                             candidate=candidate,evidence=root,base_sha='a'*40)
+            validate(report)
+            minimal = [{'group':g,'item':'fixture','result':'PASS'} for g in REQUIRED_VERIFICATION_GROUPS]
+            with self.assertRaisesRegex(ValueError, 'verification items'):
+                validate(dict(report, checks=minimal, unit_test_methods=1, runtime_test_methods=1, differential_cases=1))
+            for group, item in [('source_renderer_vs_installed_cli','codex/plan'),
+                                ('localized_workflow_source_binding','claude/specify'),
+                                ('migrated_skill_vs_installed_cli','cursor/implement'),
+                                ('template_vs_installed_cli','codex/tasks-template.md'),
+                                ('installed_script_differential','cursor/missing-plan')]:
+                with self.subTest(item=item):
+                    bad = copy.deepcopy(report)
+                    row = next(r for r in bad['checks'] if (r['group'], r['item']) == (group,item))
+                    bad['checks'].remove(row)
+                    if group == 'installed_script_differential':
+                        bad['differential_cases'] -= 1
+                    with self.assertRaisesRegex(ValueError, 'verification items'):
+                        validate(bad)
+                    bad['checks'].append(bad['checks'][0])
+                    with self.assertRaisesRegex(ValueError, 'Duplicate'):
+                        validate(bad)
+            for field in ('sha256','mode'):
+                bad = copy.deepcopy(report)
+                bad['distribution_inventory']['README.md'][field] = 'wrong'
+                with self.assertRaisesRegex(ValueError, 'inventory'):
+                    validate(bad)
+            for key, value in [('unit_test_skips',0),('not_performed',[]),('source_sha','b'*40),
+                               ('distribution_inventory',{'README.md':{'sha256':'0'*64,'mode':'0o644'}}),
+                               ('verification_contract_version',1),('differential_cases',1)]:
+                with self.subTest(field=key), self.assertRaises(ValueError):
+                    validate(dict(report, **{key:value}))
+            log = root/'unit-tests.txt'
+            original = log.read_text()
+            log.write_text(original.replace('test_two','test_unrelated'))
+            with self.assertRaisesRegex(ValueError, 'digest'):
+                validate(report)
+            with self.assertRaisesRegex(ValueError, 'unit test log'):
+                validate(dict(report, unit_log_sha256=digest(log)))
+            for old,new in [('... ok','... FAIL'),('OK (skipped=1)','OK')]:
+                log.write_text(original.replace(old,new))
+                with self.assertRaisesRegex(ValueError, 'unit test log'):
+                    validate(dict(report,unit_log_sha256=digest(log)))
+            log.write_text('test_example.Example.test_one ... FAIL\n' + original)
+            with self.assertRaisesRegex(ValueError, 'unit test log'):
+                validate(dict(report,unit_log_sha256=digest(log)))
+            log.write_text(original)
+            diff = root/'differential-tests.json'
+            rows = json.loads(diff.read_text())
+            rows[-1] = rows[0]
+            diff.write_text(json.dumps(rows))
+            with self.assertRaisesRegex(ValueError, 'differential log'):
+                validate(dict(report,differential_log_sha256=digest(diff)))
+
+    def test_verifier_keeps_partial_log_when_interrupted(self):
+        class StopHere(unittest.TestCase):
+            def test_first(self):
+                pass
+
+            def test_interrupt(self):
+                raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as temp:
+            evidence = Path(temp)
+            rows = []
+            suite = unittest.TestLoader().loadTestsFromTestCase(StopHere)
+            with self.assertRaises(KeyboardInterrupt):
+                run_tests(suite, evidence, lambda **row: rows.append(row))
+            text = (evidence/'unit-tests.txt').read_text()
+            self.assertIn('test_first ... ok', text)
+            self.assertIn('test_interrupt ...', text)
+            self.assertNotIn('Ran 2 tests', text)
+            self.assertFalse((evidence/'result.json').exists())
+
+    def test_failed_preflight_does_not_expose_previous_run_in_progress_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            evidence = root/'evidence'
+            evidence.mkdir()
+            for name in ('result.json', 'failure.txt', 'progress.jsonl', 'unit-tests.txt',
+                         'differential-tests.json', 'script-deltas.patch', 'unrelated.txt'):
+                (evidence/name).write_text('old')
+            with self.assertRaises(FileNotFoundError):
+                verify(root/'absent', root/'baselines', evidence)
+            self.assertEqual({p.name: p.read_text() for p in evidence.iterdir()},
+                             {'unrelated.txt': 'old', 'progress.jsonl': ''})
+
+    def test_verifier_cannot_write_failure_evidence_in_the_checkout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'example'
+            shutil.copytree(ROOT, root, ignore=shutil.ignore_patterns('.git', '.venv', '__pycache__'))
+            target = root / 'evidence'
+            result = subprocess.run([sys.executable, '-B', str(root/'tools/verify.py'), '--upstream', temp,
+                                     '--baselines', temp, '--evidence', str(target)],
+                                    cwd=root, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Evidence must be outside', result.stderr)
+            self.assertFalse(target.exists())
+
+    def test_index_tree_must_commit_exact_reviewed_bytes_paths_and_modes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            candidate = Path(temp)
+            def git(*args):
+                return subprocess.check_output(['git',*args],cwd=candidate,text=True).strip()
+            git('init','-q')
+            path = candidate/'reviewed file'
+            path.write_bytes(b'reviewed')
+            path.chmod(0o644)
+            (candidate/'.gitignore').write_text('omitted\n')
+            git('add','-A')
+            expected = source_digest(candidate)
+            self.assertEqual(checked_index_tree(candidate,expected),git('write-tree'))
+            git('update-index','--chmod=+x','reviewed file')
+            with self.assertRaisesRegex(ValueError,'Staged tree'):
+                checked_index_tree(candidate,expected)
+            path.chmod(0o700)
+            self.assertEqual(checked_index_tree(candidate,source_digest(candidate)),git('write-tree'))
+            git('update-index','--chmod=-x','reviewed file')
+            with self.assertRaisesRegex(ValueError,'Staged tree'):
+                checked_index_tree(candidate,source_digest(candidate))
+            path.chmod(0o644)
+            path.write_bytes(b'unreviewed')
+            git('add','-A')
+            path.write_bytes(b'reviewed')
+            with self.assertRaisesRegex(ValueError,'Staged bytes'):
+                checked_index_tree(candidate,expected)
+            (candidate/'omitted').write_text('reviewed but ignored')
+            git('add','-A')
+            with self.assertRaisesRegex(ValueError,'Staged tree'):
+                checked_index_tree(candidate,source_digest(candidate))
 
     def test_byte_mode_fingerprint_and_caches(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -384,10 +562,10 @@ class UpgradeTests(unittest.TestCase):
             head=git('rev-parse','HEAD');candidate=root/'candidate'
             git('worktree','add','--detach',str(candidate),head)
             (candidate/'base.txt').write_text('candidate')
+            report=self.complete_report(candidate,head)
             digest=source_digest(candidate)
             record={'status':'CANDIDATE_READY','source_root':str(source),'candidate_root':str(candidate),
-                    'base_sha':head,'candidate_digest':digest,'upstream_sha':'1'*40,'changes':[{'path':'scripts/x.sh'}]}
-            report=self.complete_report(digest,'1'*40)
+                    'base_sha':head,'candidate_digest':digest,'upstream_sha':report['upstream_sha'],'changes':[{'path':'scripts/x.sh'}]}
             approval={'decision':'accept','reviewer':'Fixture','candidate_digest':digest,'reviewed_paths':['scripts/x.sh']}
             for name,data in [('record',record),('report',report),('review',approval)]:
                 (root/(name+'.json')).write_text(json.dumps(data))

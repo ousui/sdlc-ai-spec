@@ -20,15 +20,7 @@ ALIASES = ('specs/001-one/cafe\u0301.md', 'specs/001-one/CAF\u00c9.MD', 'specs/0
 
 class CopyIdentityTests(unittest.TestCase):
     def setUp(self):
-        self.f = storage.StorageTests('runTest')
-        self.f.setUp()
-        self.addCleanup(self.f.doCleanups)
-        probe = self.f.base / 'caf\u00e9'
-        probe.write_text('probe')
-        insensitive = (self.f.base / 'CAFE\u0301').exists()
-        probe.unlink()
-        if not insensitive:
-            self.skipTest('Requires case-insensitive and normalization-insensitive lookup')
+        self.f = storage.alias_fixture(self, normalization=True)
         self.f.init(self.f.a, '--mode', 'local')
         self.f.feature(self.f.main)
         self.f.feature(self.f.a)

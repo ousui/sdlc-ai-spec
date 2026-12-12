@@ -19,6 +19,7 @@ import uuid
 
 PLUGIN = Path(__file__).resolve().parents[2]
 KNOWLEDGE = ('memory/constitution.md', 'memory/long-term.md')
+MAX_FILE = 8 * 1024 * 1024
 
 
 def path_anchor(path: Path) -> tuple[Path, tuple[int, int], tuple[str, ...]]:
@@ -246,15 +247,23 @@ def project_directory(path: Path) -> Path:
     return actual
 
 
-def parse_object(content: str | bytes) -> dict:
+class DuplicateJSONKey(ValueError):
+    """An object in a project record has ambiguous values for the same key."""
+
+
+def parse_json(content: str | bytes):
     def unique(items):
         result = {}
         for key, value in items:
             if key in result:
-                raise ValueError('Duplicate JSON key: ' + key)
+                raise DuplicateJSONKey('Duplicate JSON key: ' + key)
             result[key] = value
         return result
-    data = json.loads(content, object_pairs_hook=unique)
+    return json.loads(content, object_pairs_hook=unique)
+
+
+def parse_object(content: str | bytes) -> dict:
+    data = parse_json(content)
     if not isinstance(data, dict):
         raise ValueError('Expected JSON object')
     return data
@@ -400,11 +409,9 @@ def resolve(project: Path | None = None, *, plugin: Path = PLUGIN,
         candidates = [p for p in (root, *root.parents) if inside(p, repo)]
         if repo == root and len(roots) == 1 and not any(os.path.lexists(p / '.git') for p in (root, *root.parents)):
             candidates = list((root, *root.parents))[:-1]
-        selected = next((p for p in candidates if os.path.lexists(p / '.sdlc')), None)
-        if selected is None and len(roots) > 1:
-            selected = next((p for p in candidates
-                             if os.path.lexists(roots[0] / p.relative_to(repo) / '.sdlc')), None)
-        root = selected or repo
+        # Select the nearest project first. Local priority applies only within it.
+        root = next((p for p in candidates if os.path.lexists(p / '.sdlc') or
+                     (repo != roots[0] and os.path.lexists(roots[0] / p.relative_to(repo) / '.sdlc'))), repo)
         repo, roots = worktrees(root)
     relative = root.relative_to(repo)
     caller_repo, caller_roots = worktrees(cwd.resolve())
@@ -521,8 +528,8 @@ def validate_state(context: dict, *, selection=True, knowledge_aliases=False) ->
         if os.path.lexists(state / name):
             raise ValueError('Unsupported optional project profile: ' + name)
     knowledge = [state / name for name in KNOWLEDGE] if knowledge_aliases else [state / 'memory/constitution.md']
-    for path in knowledge:
-        actual = document_path(context, path) if knowledge_aliases else path
+    targets = document_paths(context, knowledge) if knowledge_aliases else knowledge
+    for path, actual in zip(knowledge, targets):
         safe(actual)
         if actual.exists() and not actual.is_file():
             raise ValueError('Expected data file: ' + str(path))
@@ -850,10 +857,19 @@ def feature_path(context: dict, value: str, *, observe=False) -> Path:
 
 
 def document_path(context: dict, path: Path, *, allowed_control: Path | None = None) -> Path:
-    """Check a business document's actual target, including other stores' controls."""
-    actual = path.resolve()
-    if feature_path(context, str(actual)) != actual:
-        raise ValueError('Document target is a logical registry address: ' + str(path))
+    return document_paths(context, [path], allowed_control=allowed_control)[0]
+
+
+def document_paths(context: dict, paths: list[Path], *, allowed_control: Path | None = None) -> list[Path]:
+    """Check all documents against one fresh control inventory per binding check."""
+    if not paths:
+        return []
+    if allowed_control is not None and len(paths) != 1:
+        raise ValueError('A control exception requires a single document')
+    targets = [path.resolve() for path in paths]
+    for path, actual in zip(paths, targets):
+        if feature_path(context, str(actual)) != actual:
+            raise ValueError('Document target is a logical registry address: ' + str(path))
     roots = [context['SDLC_DIR'], *context.get('STORE_DIRS', []), *context.get('sources', [])]
     if context.get('STORE_REGISTRY'):
         roots.append(str(Path(context['STORE_REGISTRY']).parent))
@@ -872,7 +888,9 @@ def document_path(context: dict, path: Path, *, allowed_control: Path | None = N
             if control is None:
                 continue
             subtree = name in ('workspaces', 'transactions', '.write-lock')
-            if same_target(actual, control) or (subtree and target_inside(actual, control)):
+            for path, actual in zip(paths, targets):
+                if not (same_target(actual, control) or (subtree and target_inside(actual, control))):
+                    continue
                 # An explicit write may address its own control file directly,
                 # but another control alias must not share that actual target.
                 address = root / name
@@ -883,9 +901,13 @@ def document_path(context: dict, path: Path, *, allowed_control: Path | None = N
                     raise ValueError('Document targets a reserved store path: ' + str(path))
             if subtree:
                 for linked in alias_targets([root / name]):
-                    if target_inside(actual, linked):
-                        raise ValueError('Document targets a reserved store path: ' + str(path))
-    return actual
+                    for path, actual in zip(paths, targets):
+                        if target_inside(actual, linked):
+                            raise ValueError('Document targets a reserved store path: ' + str(path))
+    for path, actual in zip(paths, targets):
+        if path.resolve() != actual:
+            raise ValueError('Document target changed during inspection: ' + str(path))
+    return targets
 
 
 def _native_lease_module():

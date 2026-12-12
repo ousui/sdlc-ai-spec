@@ -48,13 +48,38 @@ def port_script(name: str,text: str) -> str:
             '            _persist_feature_json "$repo_root" "$SPECIFY_FEATURE_DIRECTORY" || return 1')
         text=replace_once(text,'    # When no branch context exists',
             '    _sdlc_validate_paths "$repo_root" "$feature_dir" || return 1\n\n    # When no branch context exists')
+        # Bind once, before the optional template layers. Bash's "local x=$(...)"
+        # masks a failed lookup; status 1 would mean "template missing" to SPEC.
+        for resolver in ('resolve_template', 'resolve_template_content'):
+            text = replace_once(text,
+                resolver + '() {\n    local template_name="$1"\n    local repo_root="$2"',
+                f'''{resolver}() {{
+    local state_dir
+    state_dir=$(_sdlc_state_dir "$2") || return 2
+    _sdlc_{resolver} "$1" "$state_dir"
+}}
+
+_sdlc_{resolver}() {{
+    local template_name="$1"
+    local state_dir="$2"''')
+        for layer in ('templates', 'presets', 'extensions'):
+            text = replace_once(text, '$repo_root/.sdlc/' + layer, '$state_dir/' + layer, count=2)
         text=replace_once(text,'local core="$base/${template_name}.md"',
-            'local core="$(_sdlc_plugin_root)/templates/${template_name}.md"',count=2)
+            'local core\n    core="$(_sdlc_plugin_root)/templates/${template_name}.md" || return 2',count=2)
     elif name=='create-new-feature.sh':
-        text=replace_once(text,'SPECS_DIR="$REPO_ROOT/specs"','SPECS_DIR="$REPO_ROOT/.sdlc/specs"')
+        text=replace_once(text,'SPECS_DIR="$REPO_ROOT/specs"',
+            'SPECS_DIR="$(_sdlc_state_dir "$REPO_ROOT")/specs" || exit 1')
         text=replace_once(text,'SPEC_FILE="$FEATURE_DIR/spec.md"',
             'SPEC_FILE="$FEATURE_DIR/spec.md"\n_sdlc_validate_paths "$REPO_ROOT" "$FEATURE_DIR" || exit 1')
     elif name=='setup-tasks.sh':
+        # The upstream path is optional, the store binding is not. Resolve it
+        # outside "|| true" and use the same store for both path and content.
+        text = replace_once(text,
+            'TASKS_TEMPLATE=$(resolve_template "tasks-template" "$REPO_ROOT") || true\n'
+            'if TASKS_TEMPLATE_CONTENT=$(resolve_template_content "tasks-template" "$REPO_ROOT";',
+            'tasks_state_dir=$(_sdlc_state_dir "$REPO_ROOT") || exit 2\n'
+            'TASKS_TEMPLATE=$(_sdlc_resolve_template "tasks-template" "$tasks_state_dir") || true\n'
+            'if TASKS_TEMPLATE_CONTENT=$(_sdlc_resolve_template_content "tasks-template" "$tasks_state_dir";')
         text=replace_once(text,"or run 'specify init' / reinstall shared infra to restore the core .sdlc/templates/tasks-template.md template.",
             'or reinstall the SDLC AI SPEC plugin to restore its templates/tasks-template.md template.')
     # Explicit storage extension: code root stays local; only state addresses move.
@@ -74,14 +99,14 @@ def port_script(name: str,text: str) -> str:
     feature_dir_value=$(_sdlc_store feature --project "$repo_root" --value "$feature_dir_value" --field FEATURE_VALUE) || return 1
     # Preserve upstream parser fallback and unchanged-selection no-op semantics.
     local current_val
-    current_val=$(read_feature_json_feature_directory "$repo_root")
+    current_val=$(read_feature_json_feature_directory "$repo_root") || return 1
     if [[ "$current_val" == "$feature_dir_value" ]]; then
         return 0
     fi
     _sdlc_store feature --project "$repo_root" --value "$feature_dir_value" --persist >/dev/null
 }''')
-    for var in ('repo_root', 'REPO_ROOT'):
-        text = text.replace('$' + var + '/.sdlc', '$(_sdlc_state_dir "$' + var + '")')
+    if '$repo_root/.sdlc' in text or '$REPO_ROOT/.sdlc' in text:
+        raise ValueError('Unmapped project state path in ' + name)
     if name in ('create-new-feature.sh', 'setup-plan.sh', 'setup-tasks.sh'):
         if name == 'create-new-feature.sh':
             # This value was generated from the canonical code root, rather than

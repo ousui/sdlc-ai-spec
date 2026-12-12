@@ -16,15 +16,7 @@ except ImportError:
 
 class SourcePathTests(unittest.TestCase):
     def setUp(self):
-        self.f = storage.StorageTests('runTest')
-        self.f.setUp()
-        self.addCleanup(self.f.doCleanups)
-        probe = self.f.base / 'caf\u00e9'
-        probe.write_text('probe')
-        insensitive = (self.f.base / 'CAFE\u0301').exists()
-        probe.unlink()
-        if not insensitive:
-            self.skipTest('Requires case-insensitive and normalization-insensitive lookup')
+        self.f = storage.alias_fixture(self, normalization=True)
 
     def alias(self, path):
         return path.with_name(unicodedata.normalize('NFD', path.name.upper()))

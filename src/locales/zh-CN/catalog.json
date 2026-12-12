@@ -12,7 +12,9 @@
       "metadata": {
         "description": {
           "source": "Create or update the project constitution from interactive or provided principle inputs.",
-          "zh_CN": "根据交互输入或已提供的原则，创建或更新项目宪法。"
+          "zh_CN": "根据交互输入或已提供的原则，创建或更新项目宪法。",
+          "review_sha256": "44a99764c9ebefd86d2e2732f82af2a59e838797e637199304e56ddb4df5a2f8",
+          "reviewer": "Codex AI command description review"
         },
         "argument-hint": {
           "source": "Principles or values for the project constitution",
@@ -29,7 +31,9 @@
       "metadata": {
         "description": {
           "source": "Create or update the feature specification from a natural language feature description.",
-          "zh_CN": "根据自然语言功能描述，创建或更新功能规格。"
+          "zh_CN": "根据自然语言功能描述，创建或更新功能规格。",
+          "review_sha256": "aed7424bd32df69dc3e1940ed1f8d47636bedbc42b7567187e78b308329bbae1",
+          "reviewer": "Codex AI command description review"
         },
         "argument-hint": {
           "source": "Describe the feature you want to define",
@@ -46,7 +50,9 @@
       "metadata": {
         "description": {
           "source": "Identify underspecified areas in the current feature spec by asking up to 5 highly targeted clarification questions and encoding answers back into the spec.",
-          "zh_CN": "针对当前功能规格中说明不足的部分，提出最多 5 个高度聚焦的澄清问题，并将答案写回规格。"
+          "zh_CN": "针对当前功能规格中说明不足的部分，提出最多 5 个高度聚焦的澄清问题，并将答案写回规格。",
+          "review_sha256": "d60b8d44c1e53ffbefa7c22c90d3cefa7cc689b95500fa90014b327439a7cfa6",
+          "reviewer": "Codex AI command description review"
         },
         "argument-hint": {
           "source": "Optional areas to clarify in the spec",
@@ -63,7 +69,9 @@
       "metadata": {
         "description": {
           "source": "Execute the implementation planning workflow using the plan template to generate design artifacts.",
-          "zh_CN": "使用方案模板执行实施规划流程，生成设计产物。"
+          "zh_CN": "使用方案模板执行实施规划流程，生成设计产物。",
+          "review_sha256": "f2e42488c4d43cb90fa728d542d652b2b10b56e56ca56d4f61416affea71d842",
+          "reviewer": "Codex AI command description review"
         },
         "argument-hint": {
           "source": "Optional guidance for the planning phase",
@@ -80,7 +88,9 @@
       "metadata": {
         "description": {
           "source": "Generate an actionable, dependency-ordered tasks.md for the feature based on available design artifacts.",
-          "zh_CN": "根据已有设计产物，生成可执行且按依赖排序的 tasks.md。"
+          "zh_CN": "根据已有设计产物，生成可执行且按依赖排序的 tasks.md。",
+          "review_sha256": "b70f665a093d6138ba4f38929ec5339bad53e49173007a3a3dc75a070ac42e95",
+          "reviewer": "Codex AI command description review"
         },
         "argument-hint": {
           "source": "Optional task generation constraints",
@@ -97,7 +107,9 @@
       "metadata": {
         "description": {
           "source": "Perform a non-destructive cross-artifact consistency and quality analysis across spec.md, plan.md, and tasks.md after task generation.",
-          "zh_CN": "在任务生成后，对 spec.md、plan.md 和 tasks.md 进行非破坏性的跨产物一致性与质量分析。"
+          "zh_CN": "在任务生成后，对 spec.md、plan.md 和 tasks.md 进行非破坏性的跨产物一致性与质量分析。",
+          "review_sha256": "614e5d4f2e1876574909f2481dc8c3e087cf3eece146ae8b7dc638012e84fbf4",
+          "reviewer": "Codex AI command description review"
         },
         "argument-hint": {
           "source": "Optional focus areas for analysis",
@@ -114,7 +126,9 @@
       "metadata": {
         "description": {
           "source": "Generate a custom checklist for the current feature based on user requirements.",
-          "zh_CN": "根据用户需求，为当前功能生成定制的需求质量核对清单。"
+          "zh_CN": "根据用户需求，为当前功能生成定制的需求质量核对清单。",
+          "review_sha256": "d443fc917a8cdb49695a2d5acc9e3457d149b185faa5edd3f4dd77b41398abc1",
+          "reviewer": "Codex AI command description review"
         },
         "argument-hint": {
           "source": "Domain or focus area for the checklist",
@@ -131,7 +145,9 @@
       "metadata": {
         "description": {
           "source": "Execute the implementation plan by processing and executing all tasks defined in tasks.md",
-          "zh_CN": "执行实施计划，处理并完成 tasks.md 中定义的所有任务。"
+          "zh_CN": "执行实施计划，处理并完成 tasks.md 中定义的所有任务。",
+          "review_sha256": "2c18f341085dc070ffe458a910374c26d2f208a77847cb5776d8042e045182ce",
+          "reviewer": "Codex AI command description review"
         },
         "argument-hint": {
           "source": "Optional implementation guidance or task filter",
@@ -148,7 +164,9 @@
       "metadata": {
         "description": {
           "source": "Assess the current codebase against the feature's spec, plan, and tasks, then append any remaining unbuilt work as new tasks to tasks.md so implement can complete it.",
-          "zh_CN": "将实际实现与需求、方案及任务进行比较，识别剩余差距，并将修正任务追加到任务清单。"
+          "zh_CN": "对照功能规格、方案和任务检查当前代码，将尚未实现的工作作为新任务追加到 tasks.md，供后续实施完成。",
+          "review_sha256": "f97e076a5177ec653fed8ed34e110a9fedec6fc7ed1b48f6da4b83fccdb7c6a3",
+          "reviewer": "Codex AI command description review"
         }
       }
     }

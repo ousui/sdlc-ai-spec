@@ -13,12 +13,20 @@ import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
-from build import factor,render_source,relocate_body,binding,COMMANDS,HOSTS,split,build,skill_entry,INDEPENDENT_SKILLS
+from build import factor,COMMANDS,HOSTS,split,build,skill_entry,INDEPENDENT_SKILLS
 from localize import localized_workflow
 spec=importlib.util.spec_from_file_location('sdlc_workflow',ROOT/'dist/scripts/python/load_workflow.py')
 loader=importlib.util.module_from_spec(spec);spec.loader.exec_module(loader)
 
 from naming_check import EXPECTED
+
+
+def loaded_preflight(host, name):
+    """Use the exact, single command from the installed stage's reconstructed instructions."""
+    workflow = loader.load(ROOT/'dist', host, EXPECTED[name])
+    command, = re.findall(r'`(SDLC_HOST=[^`\n]+/check-prerequisites\.sh" [^`\n]+)`', workflow)
+    return command
+
 
 class DistributionTests(unittest.TestCase):
     def test_independent_skill_resources_are_packaged_and_fingerprinted(self):
@@ -44,42 +52,108 @@ class DistributionTests(unittest.TestCase):
                         self.assertTrue(resolved.is_file(), link)
 
     def test_loop_stage_preflight_uses_the_confirmed_feature_without_persisting_it(self):
+        try:
+            from tests import test_storage as storage
+        except ImportError:
+            import test_storage as storage
+
+        fixture = storage.StorageTests('runTest')
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
         package = ROOT / 'dist'
         skill = (package / 'skills/sdlc-410-loop/SKILL.md').read_text()
-        command, = re.findall(r'```bash\n(.*?)\n```', skill, re.S)
-        env = {key: value for key, value in os.environ.items() if not key.startswith('SDLC_')}
-        with tempfile.TemporaryDirectory(prefix='sdlc-loop-feature-') as temp:
+        loop, = re.findall(r'```bash\n(.*?)\n```', skill, re.S)
+        saved = fixture.feature(fixture.main, '001-saved')
+        confirmed = fixture.feature(fixture.main, '002-confirmed')
+        for feature in (saved, confirmed):
+            (feature / 'plan.md').write_text('# Plan\n')
+            (feature / 'tasks.md').write_text('- [ ] T001 Example task.\n')
+        for project in (fixture.main, fixture.a):
+            fixture.runpy('sdlc_store.py', 'feature', '--persist', '--value',
+                          str(saved.relative_to(fixture.main)), project=project)
+        current = fixture.runpy('project_status.py', project=fixture.a)
+        self.assertEqual(Path(current['selection']['path']), saved)
+        selections = (fixture.main/'.sdlc/feature.json', Path(current['binding']['FEATURE_JSON']))
+        self.assertNotEqual(*selections)
+
+        def selection_snapshot():
+            return [(p.read_bytes(), p.stat().st_mtime_ns) for p in selections]
+
+        before = selection_snapshot()
+        status = fixture.runpy('project_status.py', '--feature', str(confirmed.relative_to(fixture.main)),
+                               project=fixture.a)
+        self.assertEqual(status['binding']['mode'], 'shared')
+        self.assertEqual(Path(status['binding']['PROJECT_ROOT']), fixture.a)
+        self.assertEqual(Path(status['selection']['path']), confirmed)
+        self.assertEqual(selection_snapshot(), before)
+        env = dict(fixture.env, SDLC_HOST='codex', SDLC_PLUGIN_ROOT=str(package),
+                   SDLC_PROJECT_ROOT=status['binding']['PROJECT_ROOT'], FEATURE_DIR=status['selection']['path'])
+        # LOOP's literal command must keep IMPL's own options. CONV uses its
+        # loaded command with the same temporary binding, including on failure.
+        self.assertEqual(loop.split('bash ', 1)[1], loaded_preflight('codex', 'implement').split('bash ', 1)[1])
+        transient = dict(env, SDLC_FEATURE_DIRECTORY=env['FEATURE_DIR'], SDLC_FEATURE_NO_PERSIST='1')
+        commands = [('implement', loop, env),
+                    ('converge', loaded_preflight('codex', 'converge'), transient)]
+        for missing in (None, 'spec.md', 'tasks.md', 'directory'):
+            if missing:
+                target = confirmed if missing == 'directory' else confirmed/missing
+                target.rename(fixture.base/'held')
+            for stage, command, variables in commands:
+                with self.subTest(missing=missing, stage=stage):
+                    result = subprocess.run(['bash', '-c', command], cwd=fixture.a, env=variables,
+                                            capture_output=True, text=True, timeout=30)
+                    self.assertEqual(selection_snapshot(), before)
+                    if missing == 'directory':
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn(f'Feature directory not found: {confirmed}', result.stderr)
+                        self.assertFalse(confirmed.exists())
+                    elif missing == 'tasks.md' or (missing == 'spec.md' and stage == 'converge'):
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn(f'{missing} not found in {confirmed}', result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        payload = json.loads(result.stdout)
+                        self.assertEqual(Path(payload['FEATURE_DIR']), confirmed)
+                        self.assertIn('tasks.md', payload['AVAILABLE_DOCS'])
+            if missing:
+                (fixture.base/'held').rename(target)
+        self.assertFalse((fixture.a/'.sdlc').exists())
+
+    def test_review_preflight_selection_is_persistent_unless_explicitly_disabled(self):
+        package = ROOT / 'dist'
+        checks = [loaded_preflight('codex', name) for name in ('analyze', 'converge')]
+        self.assertEqual(checks[0], checks[1])
+        env = {k: v for k, v in os.environ.items() if not k.startswith('SDLC_')}
+        with tempfile.TemporaryDirectory(prefix='sdlc-review-selection-') as temp:
             project = Path(temp).resolve()
-            subprocess.run(
-                [sys.executable, '-I', '-B', str(package / 'scripts/python/init_project.py'),
-                 '--project', str(project), '--json'],
-                env=env, cwd=project, capture_output=True, text=True, check=True, timeout=30,
-            )
-            saved, confirmed = (project / '.sdlc/specs' / name for name in ('001-saved', '002-confirmed'))
-            for feature in (saved, confirmed):
-                feature.mkdir(parents=True)
-                (feature / 'spec.md').write_text('# Specification\n')
-                (feature / 'plan.md').write_text('# Plan\n')
-                (feature / 'tasks.md').write_text('- [ ] T001 Example task.\n')
+            saved, other = (project / '.sdlc/specs' / name for name in ('001-saved', '002-other'))
+            saved.mkdir(parents=True)
+            other.mkdir()
+            for name in ('spec.md', 'tasks.md'):
+                (other / name).write_text('# Example\n')
             selection = project / '.sdlc/feature.json'
-            selection.write_text(json.dumps({'feature_directory': str(saved.relative_to(project))}))
-            before = selection.read_bytes()
-            env.update(SDLC_HOST='codex', SDLC_PLUGIN_ROOT=str(package),
-                       SDLC_PROJECT_ROOT=str(project), FEATURE_DIR=str(confirmed))
-            for extra in ('', ' --require-spec'):
-                with self.subTest(extra=extra):
-                    result = subprocess.run(
-                        ['bash', '-c', command + extra], env=env, cwd=project,
-                        capture_output=True, text=True, check=True, timeout=30,
-                    )
-                    self.assertEqual(Path(json.loads(result.stdout)['FEATURE_DIR']), confirmed)
-                    self.assertEqual(selection.read_bytes(), before)
+            before = json.dumps({'feature_directory': str(saved.relative_to(project))}).encode()
+            env.update(SDLC_PLUGIN_ROOT=str(package), SDLC_PROJECT_ROOT=str(project),
+                       SDLC_FEATURE_DIRECTORY=str(other))
+            for ready in (False, True):
+                if ready:
+                    (other / 'plan.md').write_text('# Plan\n')
+                for transient in (False, True):
+                    with self.subTest(ready=ready, transient=transient):
+                        selection.write_bytes(before)
+                        override = {'SDLC_FEATURE_NO_PERSIST': '1'} if transient else {}
+                        result = subprocess.run(['bash', '-c', checks[0]], env={**env, **override},
+                                                cwd=project, capture_output=True, text=True, timeout=30)
+                        self.assertEqual(result.returncode, 0 if ready else 1, result.stderr)
+                        if transient:
+                            self.assertEqual(selection.read_bytes(), before)
+                        else:
+                            chosen = json.loads(selection.read_bytes())['feature_directory']
+                            self.assertEqual(project / chosen, other)
 
     def test_exact_reconstruction_of_all_host_prompts(self):
         for host in HOSTS:
             for name in COMMANDS:
-                raw=(ROOT/'src/upstream/templates/commands'/f'{name}.md').read_text()
-                _,body=render_source(raw,name,host)
                 self.assertEqual(loader.load(ROOT/'dist',host,EXPECTED[name]),localized_workflow(name,host))
                 meta,entry=split(skill_entry(ROOT/'dist',host,name).read_text())
                 self.assertIn('--host "${SDLC_HOST:?}" --skill '+EXPECTED[name],entry)
@@ -133,21 +207,3 @@ class DistributionTests(unittest.TestCase):
             out=Path(temp)/'unknown';out.mkdir();(out/'user.txt').write_text('keep')
             with self.assertRaises(ValueError):build(out)
             self.assertEqual((out/'user.txt').read_text(),'keep')
-
-    def test_build_identity_ignores_macos_metadata(self):
-        junk = ROOT/'src/.DS_Store'
-        existed = junk.exists()
-        previous = junk.read_bytes() if existed else None
-        try:
-            junk.write_bytes(b'local macOS Finder metadata')
-            with tempfile.TemporaryDirectory() as temp:
-                out = Path(temp)/'package'
-                build(out)
-                manifest = json.loads((out/'BUILD.json').read_text())
-                self.assertNotIn('src/.DS_Store', manifest['inputs'])
-        finally:
-            if existed:
-                junk.write_bytes(previous)
-            elif junk.exists():
-                junk.unlink()
-

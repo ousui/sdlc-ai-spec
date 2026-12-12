@@ -15,7 +15,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Manual rehearsal runs the complete verifier a second time on its candidate.
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 240 || 120 }}
     defaults:
       run:
         shell: bash
@@ -80,6 +81,7 @@ jobs:
           PY
 
       - name: Verify committed product without rewriting generated packages
+        timeout-minutes: 105
         run: |
           set -euo pipefail
           test -f tools/verify.py
@@ -90,6 +92,7 @@ jobs:
 
       - name: Rehearse a same-version isolated upgrade candidate
         if: github.event_name == 'workflow_dispatch'
+        timeout-minutes: 110
         run: |
           set -euo pipefail
           uv run --locked python -B tools/rehearse_upgrade.py --upstream "$RUNNER_TEMP/sdlc-source/upstream" --baselines "$RUNNER_TEMP/sdlc-source/baselines" --out "$RUNNER_TEMP/sdlc-source/upgrade-rehearsal"

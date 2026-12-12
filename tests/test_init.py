@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -109,6 +110,62 @@ class InitTests(unittest.TestCase):
         self.run_init('--feature-numbering', 'sequential', success=False)
         self.assertEqual(snapshot(self.project), before)
 
+    def test_config_completion_preserves_opaque_json_numbers(self):
+        state = self.project / '.sdlc'
+        state.mkdir()
+        options = state / 'init-options.json'
+        members = b'"external":[1e309,{"decimal":0.12345678901234567890123456789,"raw":"}"}]'
+        options.write_bytes(b' {\n' + members + b'  } \r\n')
+        self.run_init('--dry-run')
+        self.assertEqual(options.read_bytes(), b' {\n' + members + b'  } \r\n')
+        self.run_init()
+        self.assertIn(members, options.read_bytes())
+        self.assertEqual(json.loads(options.read_bytes(), parse_float=str)['script'], 'sh')
+        before = snapshot(state)
+        self.assertEqual(self.run_init()['status'], 'unchanged')
+        self.assertEqual(snapshot(state), before)
+
+    def test_cut_preview_interruption_and_completion_survive_reinitialization(self):
+        try:
+            from tests import test_cut
+        except ImportError:
+            import test_cut
+        self.run_init()
+        cut = test_cut.CutContractTests('runTest')
+        cut.project = self.project.resolve()
+        operation = cut.make_feature()
+        plan = cut._validated_sha(operation)
+        def unchanged():
+            before = snapshot(self.project)
+            self.assertEqual(self.run_init('--dry-run')['status'], 'unchanged')
+            self.assertEqual(self.run_init()['status'], 'unchanged')
+            self.assertEqual(snapshot(self.project), before)
+        unchanged()
+        write = test_cut.CUT.write_new
+        def stop(path, data):
+            if path == cut.project / '.sdlc/specs/004-b/spec.md':
+                raise OSError('interrupt publication')
+            return write(path, data)
+        with mock.patch.object(test_cut.CUT, 'write_new', side_effect=stop):
+            result, code = test_cut.CUT.apply(SimpleNamespace(operation=str(operation), expected_plan_sha=plan))
+        self.assertEqual((code, result['status']), (4, 'incomplete'))
+        unchanged()
+        code, result = test_cut.invoke('apply', '--operation', operation, '--expected-plan-sha', plan)
+        self.assertEqual((code, result['status']), (0, 'applied'))
+        unchanged()
+        (self.project / '.sdlc/README.md').unlink()
+        before = snapshot(self.project)
+        self.assertEqual(self.run_init()['created'], ['.sdlc/README.md'])
+        self.assertEqual({key: value for key, value in snapshot(self.project).items() if key in before}, before)
+
+    def test_cuts_must_be_a_directory(self):
+        state = self.project / '.sdlc'
+        state.mkdir()
+        (state / 'cuts').write_text('keep')
+        before = snapshot(state)
+        self.assertIn('cuts', self.run_init(success=False).stderr)
+        self.assertEqual(snapshot(state), before)
+
     def test_timestamp_opt_in_and_deprecated_numbering_preserved(self):
         self.run_init('--feature-numbering', 'timestamp')
         options = self.project / '.sdlc/init-options.json'
@@ -197,7 +254,8 @@ class InitTests(unittest.TestCase):
     def test_malformed_json_and_unsupported_profiles_do_not_write(self):
         for data in ('{', '[]', '{"script":"ps"}', '{"sdlc_layout":2}',
                      '{"sdlc_layout":true}', '{"feature_numbering":"random"}',
-                     '{"script":"sh","script":"ps"}'):
+                     '{"script":"sh","script":"ps"}', '{"other":NaN}',
+                     '{"other": [Infinity]}', '{"custom":{"key":-Infinity}}'):
             with self.subTest(data=data):
                 project = self.base / ('case-' + str(len(list(self.base.iterdir()))))
                 (project / '.sdlc').mkdir(parents=True)
@@ -275,6 +333,20 @@ class InitTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b'user data')
         self.assertFalse(list(self.project.glob('.sdlc-init-*')))
 
+    def test_publish_cleanup_preserves_replaced_staging_name(self):
+        link = os.link
+        target = self.project / 'new'
+        def replace_after_link(source, destination):
+            link(source, destination)
+            Path(source).unlink()
+            Path(source).write_bytes(b'unrelated')
+        with mock.patch.object(initializer.os, 'link', side_effect=replace_after_link):
+            with self.assertRaisesRegex(ValueError, 'staging file changed'):
+                initializer.publish(target, b'expected', None)
+        staged, = self.project.glob('.sdlc-init-*')
+        self.assertEqual(staged.read_bytes(), b'unrelated')
+        self.assertEqual(target.read_bytes(), b'expected')
+
     def test_all_host_init_entries_and_loader_do_not_require_state(self):
         for host in HOSTS:
             entry = PACKAGE / 'skills/sdlc-000-init/SKILL.md'
@@ -289,10 +361,16 @@ class InitTests(unittest.TestCase):
             self.assertFalse((self.project / '.sdlc').exists())
 
     def test_initialized_data_supports_all_host_core_scripts(self):
+        try:
+            from tests.test_distribution import loaded_preflight
+        except ImportError:
+            from test_distribution import loaded_preflight
+
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(('SDLC_', 'GIT_', 'SPECIFY_'))}
         for host in HOSTS:
             project = self.base / host; project.mkdir()
-            self.run_init(project=project)
-            env = dict(os.environ, SDLC_HOST=host, SDLC_INIT_DIR=str(project))
+            self.run_init(project=project, env=clean)
+            env = dict(clean, SDLC_HOST=host, SDLC_INIT_DIR=str(project))
             script = PACKAGE / 'scripts/bash'
             def run(name, *args):
                 return subprocess.run(['bash', str(script / name), *args], env=env,
@@ -306,11 +384,30 @@ class InitTests(unittest.TestCase):
             plan = json.loads(run('setup-plan.sh', '--json').stdout)
             self.assertEqual(canonical(plan['FEATURE_DIR']), canonical(directory))
             task_setup = json.loads(run('setup-tasks.sh', '--json').stdout)
+            self.assertEqual(canonical(task_setup['FEATURE_DIR']), canonical(directory))
+            self.assertEqual(task_setup['TASKS_TEMPLATE_CONTENT'], (PACKAGE/'templates/tasks-template.md').read_text())
             # Upstream returns a template; Agent authoring is outside this test.
-            (directory / 'tasks.md').write_text(task_setup['TASKS_TEMPLATE_CONTENT'])
-            run('check-prerequisites.sh', '--json', '--require-tasks', '--include-tasks')
+            (directory / 'tasks.md').write_text('- [x] T001 Define response\n- [ ] T002 Test endpoint\n')
             before = snapshot(project)
-            self.run_init(project=project)
+            report = subprocess.run([sys.executable, '-I', '-B', str(PACKAGE/'scripts/python/project_status.py'),
+                                     '--json'], cwd=project, env=clean, capture_output=True, text=True,
+                                    check=True, timeout=30)
+            status = json.loads(report.stdout)
+            self.assertEqual(status['status'], 'ok')
+            self.assertEqual(canonical(status['binding']['PROJECT_ROOT']), canonical(project))
+            self.assertEqual(canonical(status['selection']['path']), canonical(directory))
+            self.assertEqual([item['id'] for item in status['tasks']['pending']], ['T002'])
+            variables = dict(clean, SDLC_PLUGIN_ROOT=str(PACKAGE), SDLC_PROJECT_ROOT=status['binding']['PROJECT_ROOT'])
+            for stage in ('implement', 'converge'):
+                with self.subTest(host=host, stage=stage):
+                    command = loaded_preflight(host, stage)
+                    result = subprocess.run(['bash', '-c', command], cwd=project, env=variables,
+                                            capture_output=True, text=True, check=True, timeout=30)
+                    payload = json.loads(result.stdout)
+                    self.assertEqual(canonical(payload['FEATURE_DIR']), canonical(status['selection']['path']))
+                    self.assertIn('tasks.md', payload['AVAILABLE_DOCS'])
+                    self.assertEqual(snapshot(project), before)
+            self.run_init(project=project, env=clean)
             self.assertEqual(snapshot(project), before)
 
     def test_unknown_arguments_and_nonexistent_target_fail(self):

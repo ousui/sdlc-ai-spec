@@ -70,12 +70,10 @@ def command_refs(text: str, host: str, *, ported: bool = False) -> str:
 
 
 def upstream_paths(text: str) -> str:
-    # Literal copy of the relevant upstream path boundary rules.
-    for part in ('memory', 'scripts', 'templates'):
-        text = text.replace('../../' + part + '/', '.specify/' + part + '/')
-        text = re.sub(r'''(^|[\s`"'(])(?:\.?/)?''' + part + '/',
-                      lambda m: m[1] + '.specify/' + part + '/', text)
-    return text.replace('.specify/.specify/', '.specify/').replace('.specify.specify/', '.specify/')
+    # CommandRegistrar.rewrite_project_relative_paths for core commands only.
+    # Match once, without subsequently rewriting an already prefixed path.
+    return re.sub(r'''(?:(?<![.\w])(?:\.\./){2,}|(^|[\s`"'(\[{<=])(?:\.specify/|\.?/)?)'''
+                  r'(scripts|memory|templates)/', r'\1.specify/\2/', text)
 
 
 @cache
@@ -117,12 +115,11 @@ def render_source(raw: str, name: str, host: str) -> tuple[dict, str]:
         'metadata': {'author': 'github-spec-kit', 'source': 'templates/commands/' + name + '.md'},
     }
     if host == 'claude':
-        installer = NATIVE_INTEGRATIONS / 'claude/__init__.py', '_build_skill_fm'
         meta.update({'user-invocable': True, 'disable-model-invocation': False})
         if name in HINTS:
             meta['argument-hint'] = HINTS[name]
-    else:
-        installer = NATIVE_INTEGRATIONS / 'base.py', '_render_core_skill_frontmatter'
+    # All three core installers use the shared renderer before host post-processing.
+    installer = NATIVE_INTEGRATIONS / 'base.py', '_render_core_skill_frontmatter'
     if passes_core_cli_version(*installer) and LOCK['version'] not in ('', 'unknown'):
         meta['metadata']['version'] = LOCK['version']
     # Upstream's SkillsIntegration adds one newline after rebuilding frontmatter.

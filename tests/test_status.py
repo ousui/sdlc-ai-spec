@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import stat
 import subprocess
@@ -54,6 +55,13 @@ class StatusTests(unittest.TestCase):
         defaults = dict(cwd=self.project, environ={})
         defaults.update(kwargs)
         return status.collect_status(PACKAGE, **defaults)
+
+    def impl_preflight(self):
+        env = {k:v for k,v in os.environ.items() if not k.startswith(('GIT_', 'SDLC_', 'SPECIFY_', 'PYTHON'))}
+        env.update(SDLC_HOST='codex', SDLC_INIT_DIR=str(self.project))
+        return subprocess.run(['bash', PACKAGE/'scripts/bash/check-prerequisites.sh',
+            '--json', '--require-tasks', '--include-tasks'], cwd=self.project, env=env,
+            text=True, capture_output=True, timeout=30)
 
     def test_normal_facts_and_history_are_not_phase_verdicts(self):
         r = self.collect()
@@ -104,6 +112,45 @@ class StatusTests(unittest.TestCase):
         self.assertIsNone(r['tasks']['total'])
         self.assertEqual(r['tasks']['state'], 'missing')
 
+    def test_impl_suggestion_tracks_actual_plan_preflight_with_pending_tasks(self):
+        # IMPL checks the plan's byte length and does not require a spec.
+        (self.feature/'spec.md').unlink()
+        plan = self.feature/'plan.md'
+        for content, expected in ((None, False), (b'', False), (b' \n', True), (b'# Plan', True)):
+            with self.subTest(content=content):
+                if content is None:
+                    plan.unlink()
+                else:
+                    plan.write_bytes(content)
+                before = snapshot(self.project)
+                report = self.collect()
+                result = self.impl_preflight()
+                self.assertEqual(result.returncode, 0 if expected else 1, result.stderr)
+                if expected:
+                    self.assertEqual(Path(json.loads(result.stdout)['FEATURE_DIR']), self.feature)
+                else:
+                    self.assertIn('plan.md', result.stderr)
+                self.assertEqual(snapshot(self.project), before)
+                self.assertEqual(report['status'], 'ok')
+                self.assertEqual(report['tasks']['unchecked'], 1)
+                self.assertEqual([s['skill'] for s in report['suggestions']], ['sdlc-400-impl'] if expected else [])
+
+    def test_unsupported_project_profile_keeps_facts_but_suppresses_impl(self):
+        for options in ({'script':'ps'}, {'sdlc_layout':True}, {'feature_numbering':'unknown'}):
+            with self.subTest(options=options):
+                (self.state/'init-options.json').write_text(json.dumps(options))
+                before = snapshot(self.project)
+                report = self.collect()
+                result = self.impl_preflight()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('Invalid feature_numbering' if 'feature_numbering' in options
+                              else 'Unsupported project profile/layout', result.stderr)
+                self.assertEqual(snapshot(self.project), before)
+                self.assertEqual(report['status'], 'partial')
+                self.assertIn('invalid_init_options', [w['code'] for w in report['warnings']])
+                self.assertEqual(report['tasks']['unchecked'], 1)
+                self.assertEqual(report['suggestions'], [])
+
     def test_explicit_project_wins_and_invalid_never_falls_back(self):
         r = self.collect(project=str(self.base/'absent'), environ={'SDLC_INIT_DIR':str(self.project)})
         self.assertEqual(r['status'], 'error')
@@ -152,6 +199,42 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(r['status'],'partial')
         self.assertEqual(r['selection']['record']['state'],'invalid_json')
         self.assertIsNone(r['tasks'])
+
+    def test_duplicate_saved_selection_is_not_used_and_explicit_query_still_reads_facts(self):
+        (self.state/'feature.json').write_text(
+            '{"feature_directory":".sdlc/specs/002-other","feature_directory":".sdlc/specs/001-export"}')
+        before = snapshot(self.project)
+        for args in ({}, {'feature': str(self.feature)}):
+            with self.subTest(args=args):
+                r = self.collect(**args)
+                self.assertEqual(r['status'], 'partial')
+                self.assertEqual(r['selection']['record']['state'], 'duplicate_json_key')
+                self.assertEqual(r['selection']['path'], args.get('feature'))
+                if args:
+                    self.assertEqual(r['tasks']['total'], 2)
+                else:
+                    self.assertIsNone(r['tasks'])
+                self.assertIn('重复 JSON 键', status.markdown(r))
+                self.assertEqual(r['suggestions'], [])
+        self.assertEqual(snapshot(self.project), before)
+
+    def test_pending_init_reports_known_facts_without_recommending_implementation(self):
+        marker = self.state/'.init-pending.json'
+        marker.write_text('{"private":"PENDING-CONTENT"}')
+        before = snapshot(self.project)
+        r = self.collect()
+        self.assertEqual(r['status'], 'partial')
+        self.assertTrue(r['initialization']['pending'])
+        self.assertIn('initialization_pending', [item['code'] for item in r['warnings']])
+        self.assertIn('初始化尚未完成', status.markdown(r))
+        self.assertNotIn('PENDING-CONTENT', json.dumps(r))
+        self.assertEqual(r['tasks']['unchecked'], 1)
+        self.assertEqual(r['suggestions'], [])
+        self.assertEqual(snapshot(self.project), before)
+        marker.unlink()
+        ready = self.collect()
+        self.assertFalse(ready['initialization']['pending'])
+        self.assertEqual(ready['suggestions'][0]['skill'], 'sdlc-400-impl')
 
     def test_wrong_json_types_and_blank_paths_fail_explicitly(self):
         for value in ([1], {'feature_directory':42}, {'feature_directory':''}, {'feature_directory':'\x00'}, {}):
@@ -202,11 +285,77 @@ class StatusTests(unittest.TestCase):
         for text in ('````md\n```\n- [ ] T001 nope\n```\n````\n','~~~\n- [ ] T001 nope'):
             self.assertEqual(status.checkbox_counts(text,tasks=True)['total'],0)
 
+    def test_numbered_example_sections_do_not_hide_similarly_named_business_sections(self):
+        text = ('## 1. 示例\n- [ ] T901 code\n## 2) Usage Examples: export\n- [ ] T902 code\n'
+                '## 3. 示例页面管理\n- [ ] T003 active\n## 4) Examples management\n- [x] T004 active\n')
+        r = status.checkbox_counts(text, tasks=True)
+        self.assertEqual((r['total'], r['checked']), (2, 1))
+        self.assertEqual(r['pending'][0]['line'], 6)
+
+    def test_nested_examples_end_at_outer_boundary_for_status_numbering_and_cut(self):
+        text = ('## Examples\n### 示例\n- [ ] T998 fake\n### Notes\n- [ ] T999 fake\n'
+                '## 示例页面管理\n- [ ] T001 实际\n')
+        (self.feature/'tasks.md').write_text(text)
+        before = snapshot(self.project)
+        counts = self.collect()['tasks']
+        with patch.object(sys, 'path', sys.path.copy()):
+            numbering = runpy.run_path(str(PACKAGE/'scripts/python/task_ids.py'))
+            cut = runpy.run_path(str(PACKAGE/'skills/sdlc-cut/scripts/cut.py'))
+        # Each consumer shares the scanner. Check against literal values, not another consumer.
+        with self.subTest(consumer='STATUS'):
+            self.assertTrue(counts['reliable'])
+            self.assertEqual(counts['total'], 1)
+            self.assertEqual([(p['line'],p['id']) for p in counts['pending']], [(7, 'T001')])
+        with self.subTest(consumer='numbering'):
+            self.assertEqual(numbering['identifiers'](text.encode()), {1})
+            self.assertEqual(numbering['inspect'](self.project, str(self.feature))['next_id'], 'T002')
+        with self.subTest(consumer='CUT'):
+            self.assertEqual(cut['boxes'](text, True), [{'line': 7, 'anchor': 'T001', 'checked': False}])
+        self.assertEqual(snapshot(self.project), before)
+
     def test_duplicates_and_unknown_format_are_reported(self):
         r=status.checkbox_counts('- [x] T001 a\n- [ ] T001 b\n- [ ] Custom task\n',tasks=True)
         self.assertEqual(r['duplicate_ids'],['T001'])
         self.assertEqual(r['unrecognized_checkboxes'],1)
         self.assertFalse(r['reliable'])
+
+    def test_different_spellings_of_same_task_number_are_not_reliable(self):
+        (self.feature/'tasks.md').write_text('- [x] T001 first\n- [ ] T0001 second\n')
+        r = self.collect()
+        self.assertEqual(r['tasks']['total'], 2)
+        self.assertFalse(r['tasks']['reliable'])
+        self.assertEqual(set(r['tasks']['duplicate_ids']), {'T001', 'T0001'})
+        self.assertEqual(r['tasks']['pending'][0]['id'], 'T0001')
+        self.assertIn('检测到重复任务编号', status.markdown(r))
+        self.assertEqual(r['suggestions'], [])
+
+    def test_pending_preview_limit_does_not_cap_counts_or_duplicate_detection(self):
+        rows = [f'- [ ] T{i:03d} open\n' for i in range(1, 8)]
+        rows.append('- [x] T0007 duplicate beyond preview\n')
+        counts = status.checkbox_counts(''.join(rows), tasks=True)
+        self.assertEqual((counts['total'], counts['checked'], counts['unchecked']), (8, 1, 7))
+        self.assertEqual([item['line'] for item in counts['pending']], [1, 2, 3, 4, 5])
+        self.assertFalse(counts['reliable'])
+
+    def test_checklist_truncation_warns_in_json_and_markdown_until_complete(self):
+        folder = self.feature/'checklists'
+        folder.mkdir()
+        for i in range(21):
+            (folder/f'{i:02d}.md').write_text('- [x] ok\n' if i < 20 else '- [ ] pending\n')
+        before = snapshot(self.project)
+        r = self.collect()
+        info = next(item for item in r['artifacts'] if item['kind'] == 'checklists')
+        self.assertEqual(r['status'], 'partial')
+        self.assertTrue(info['truncated'])
+        self.assertEqual(len(r['checklists']), 20)
+        self.assertIn('directory_truncated', [item['code'] for item in r['warnings']])
+        self.assertIn('已截断', status.markdown(r))
+        self.assertEqual(r['suggestions'], [])
+        full = self.collect(limit=21)
+        self.assertEqual(full['status'], 'ok')
+        self.assertEqual(full['checklists'][-1]['unchecked'], 1)
+        self.assertNotIn('已截断', status.markdown(full))
+        self.assertEqual(snapshot(self.project), before)
 
     def test_checklists_are_not_implementation_tasks(self):
         folder=self.feature/'checklists';folder.mkdir()
@@ -244,6 +393,9 @@ class StatusTests(unittest.TestCase):
         r=self.collect(list_features=True,limit=1)
         self.assertEqual(len(r['features']),1)
         self.assertTrue(r['feature_list']['truncated'])
+        self.assertEqual(r['status'], 'partial')
+        self.assertIn('directory_truncated', [item['code'] for item in r['warnings']])
+        self.assertIn('列表已截断', status.markdown(r))
         self.assertEqual(before,snapshot(self.project))
         with self.assertRaises(ValueError):self.collect(limit=201)
 

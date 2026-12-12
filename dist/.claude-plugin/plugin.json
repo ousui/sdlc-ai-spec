@@ -1,6 +1,6 @@
 {
   "name": "sdlc-ai-spec",
-  "version": "1.5.0-sdlc.7",
+  "version": "1.5.0-sdlc.9",
   "description": "SDLC AI SPEC 是面向 AI 编程助手的规范驱动开发插件，适配 Codex、Claude Code 和 Cursor。提供 14 个公共 Skill，涵盖项目初始化、项目规则、需求规格与澄清、技术方案、任务拆解、一致性检查、人工评审清单、实施、收敛、实施与收敛循环、只读状态查询、独立需求拆分及资料梳理与修订。内置简体中文流程与模板，产品版本按锁定上游版本与 sdlc 本地迭代号管理。项目主页位于 https://github.com/goedgecloud/sdlc-ai-spec",
   "author": {
     "name": "Blade"

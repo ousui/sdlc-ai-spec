@@ -467,6 +467,134 @@ class RefineChangesTests(unittest.TestCase):
         self.assertIn('history cannot decrease', self.f.apply(plan, self.f.a, ok=False).stderr)
         self.assertEqual(json.loads((local/'.task-ids.json').read_text())['high_water'], 80)
 
+    def task_copy(self, kind, before, after, *, saved=None, incoming=None, skip_history=False):
+        self.f.init(self.f.a, '--mode', 'local', '--feature', '001-one')
+        project, source = ((self.f.a, self.f.main) if kind == 'import' else (self.f.main, self.f.a))
+        target = project/'.sdlc'/self.prefix
+        for root, tasks, high in ((target, before, saved), (source/'.sdlc'/self.prefix, after, incoming)):
+            for name, data in (('tasks.md', tasks), ('.task-ids.json',
+                               None if high is None else json.dumps({'schema': 1, 'high_water': high}))):
+                if data is None:
+                    (root/name).unlink(missing_ok=True)
+                else:
+                    (root/name).write_text(data)
+        plan = self.f.prepare(project, kind=kind, features=['001-one'],
+                              sources=[source/'.sdlc'] if kind == 'collect' else [])
+        choices = {name: {'action': 'copy', 'source': str(source/'.sdlc')} for name in plan['files']}
+        if skip_history:
+            choices[self.prefix+'.task-ids.json'] = {'action': 'skip'}
+        Path(plan['proposal']).write_text(json.dumps(choices))
+        return project, target, plan
+
+    def test_copy_preserves_old_active_maximum_without_source_history(self):
+        kept = '- [x] T001 Keep\n'
+        for kind in ('import', 'collect'):
+            with self.subTest(kind=kind):
+                project, target, plan = self.task_copy(kind, kept+'- [ ] T050 Retire\n', kept)
+                if kind == 'import':
+                    self.f.replace(plan, self.prefix+'tasks.md', kept)
+                self.f.apply(plan, project)
+                self.assertEqual((target/'tasks.md').read_text(), kept)
+                self.assertEqual(self.f.runpy('task_ids.py', '--feature', str(target),
+                                              project=project)['next_id'], 'T051')
+                manifest = json.loads((Path(plan['transaction'])/'manifest.json').read_text())
+                self.assertEqual(manifest['schema'], 2)
+                self.assertIn(self.prefix+'.task-ids.json', manifest['published'])
+
+    def test_copy_fresh_tasks_accepts_active_ids_below_incoming_history(self):
+        for kind in ('import', 'collect'):
+            for high in (None, 80):
+                with self.subTest(kind=kind, high=high):
+                    project, target, plan = self.task_copy(kind, None, '- [ ] T001 Keep\n', incoming=high)
+                    self.f.apply(plan, project)
+                    result = self.f.runpy('task_ids.py', '--feature', str(target), project=project)
+                    self.assertEqual(result['next_id'], 'T002' if high is None else 'T081')
+                    self.assertEqual(result['history_present'], high is not None)
+
+    def test_copy_rejects_reactivating_target_retired_ids_before_publication(self):
+        for kind in ('import', 'collect'):
+            for incoming in (None, 80):
+                with self.subTest(kind=kind, incoming=incoming):
+                    project, target, plan = self.task_copy(kind, None, '- [ ] T050 Different work\n',
+                                                           saved=50, incoming=incoming)
+                    before = storage.files(target)
+                    self.assertIn('Retired task IDs', self.f.apply(plan, project, ok=False).stderr)
+                    self.assertEqual(storage.files(target), before)
+
+    def test_copy_respects_skip_without_losing_reservations(self):
+        for kind in ('import', 'collect'):
+            for saved in (None, 50):
+                with self.subTest(kind=kind, saved=saved):
+                    project, target, plan = self.task_copy(kind, '- [ ] T050 Retire\n', '',
+                                                           saved=saved, incoming=80, skip_history=True)
+                    history = target/'.task-ids.json'
+                    if saved is None:
+                        self.assertIn('history cannot decrease', self.f.apply(plan, project, ok=False).stderr)
+                        self.assertEqual((target/'tasks.md').read_text(), '- [ ] T050 Retire\n')
+                        self.assertFalse(history.exists())
+                    else:
+                        before = history.read_bytes(), history.stat().st_mtime_ns
+                        self.assertEqual(self.f.apply(plan, project)['skipped'], [self.prefix+'.task-ids.json'])
+                        self.assertEqual((target/'tasks.md').read_text(), '')
+                        self.assertEqual((history.read_bytes(), history.stat().st_mtime_ns), before)
+
+    def test_copy_task_and_history_decisions_share_the_destination_spelling(self):
+        if not (self.feature/'SPEC.MD').exists():
+            self.skipTest('Requires a case-insensitive filesystem')
+        self.f.init(self.f.a, '--mode', 'local', '--feature', '001-one')
+        source = self.f.a/'.sdlc'
+        (self.feature/'tasks.md').write_text('- [ ] T050 Retire\n')
+        (source/self.prefix/'TASKS.MD').write_text('')
+        (source/self.prefix/'.TASK-IDS.JSON').write_text('{"schema":1,"high_water":80}')
+        plan = self.f.prepare(kind='collect', sources=[source], features=['001-one'])
+        choices = {self.prefix+'TASKS.MD': {'action': 'copy', 'source': str(source)},
+                   self.prefix+'.TASK-IDS.JSON': {'action': 'skip'}}
+        Path(plan['proposal']).write_text(json.dumps(choices))
+        manifest = Path(plan['transaction'])/'manifest.json'
+        original = manifest.read_bytes()
+        legacy = json.loads(original)
+        legacy.update(schema=1, task_histories={})
+        legacy['copy_targets'].pop(self.prefix+'.task-ids.json')
+        manifest.write_text(json.dumps(legacy))
+        self.assertIn('Ambiguous legacy task ID history', self.f.apply(plan, ok=False).stderr)
+        manifest.write_bytes(original)
+        self.assertIn('history cannot decrease', self.f.apply(plan, ok=False).stderr)
+        self.assertFalse((self.feature/'.task-ids.json').exists())
+        choices[self.prefix+'.TASK-IDS.JSON'] = {'action': 'copy', 'source': str(source)}
+        Path(plan['proposal']).write_text(json.dumps(choices))
+        self.f.apply(plan)
+        self.assertEqual(self.numbering()['next_id'], 'T081')
+
+    def test_copy_legacy_candidate_still_preserves_retired_ids(self):
+        project, _, plan = self.task_copy('collect', '- [ ] T050 Retire\n', '')
+        path = Path(plan['transaction'])/'manifest.json'
+        legacy = json.loads(path.read_text())
+        legacy.update(schema=1, task_histories={})
+        legacy['copy_targets'].pop(self.prefix+'.task-ids.json')
+        path.write_text(json.dumps(legacy))
+        self.f.apply(plan, project)
+        self.assertEqual(self.numbering()['next_id'], 'T051')
+        self.assertEqual(json.loads(path.read_text())['schema'], 2)
+
+    def test_copy_recovers_task_file_and_generated_reservation_together(self):
+        snapshot = storage.changes.transaction_snapshot
+        def interrupted(context, target, manifest):
+            if manifest['status'] == 'applying':
+                raise OSError('fixture final verification interrupted')
+            return snapshot(context, target, manifest)
+        for kind in ('import', 'collect'):
+            with self.subTest(kind=kind):
+                project, target, plan = self.task_copy(kind, '- [ ] T050 Retire\n', '')
+                before = storage.files(target)
+                with mock.patch.object(storage.changes, 'transaction_snapshot', side_effect=interrupted), \
+                        mock.patch.object(storage.changes, 'rollback', side_effect=OSError('defer rollback')):
+                    with self.assertRaisesRegex(OSError, 'final verification interrupted'):
+                        storage.changes.apply(project, Path(plan['transaction']))
+                self.assertEqual((target/'tasks.md').read_text(), '')
+                self.assertTrue((target/'.task-ids.json').is_file())
+                self.f.runpy('store_changes.py', 'recover', '--transaction', plan['transaction'], project=project)
+                self.assertEqual(storage.files(target), before)
+
     def test_task_and_convergence_consumers_load_numbering_adapter_for_each_host(self):
         # Exercise the distributed loader: a record without a consuming workflow
         # is insufficient. The raw upstream workflow remains separately verified.

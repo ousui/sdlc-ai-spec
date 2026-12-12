@@ -73,7 +73,7 @@ STATUS 仅提供文件事实，不证明内容正确或阶段完成。只读评�
 python3 -I -B "${SDLC_PLUGIN_ROOT:?}/scripts/python/store_changes.py" prepare --project "${SDLC_PROJECT_ROOT:?}" --kind edit --path '<store-relative-file>'
 ```
 
-对同一变更的全部目标重复 `--path`。只编辑返回的 `proposal.json`，对应文件设置为
+对同一变更的全部目标重复 `--path`。影响结论且在允许编辑范围内的库内依据也可列入，核对准备快照与最初读取的内容一致，未授权变更的依据只用 `skip`。只编辑返回的 `proposal.json`，对应文件设置为
 `{"action":"replace","text":"complete candidate text"}`、`{"action":"skip"}`，或对已明确废弃的整份普通文档使用 `{"action":"delete"}`，不直接覆盖正式资料。
 删除与活动引用清理、合并后的目标文件放入同一事务；空文本替换、废弃占位正文不算删除完成。
 删除不适用于控制文件或末级软链接，也不把来源缺失解释为导入/归拢的删除授权。

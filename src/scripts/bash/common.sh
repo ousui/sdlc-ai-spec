@@ -169,7 +169,7 @@ _persist_feature_json() {
     feature_dir_value=$(_sdlc_store feature --project "$repo_root" --value "$feature_dir_value" --field FEATURE_VALUE) || return 1
     # Preserve upstream parser fallback and unchanged-selection no-op semantics.
     local current_val
-    current_val=$(read_feature_json_feature_directory "$repo_root")
+    current_val=$(read_feature_json_feature_directory "$repo_root") || return 1
     if [[ "$current_val" == "$feature_dir_value" ]]; then
         return 0
     fi
@@ -429,9 +429,15 @@ for _, ext_id in sorted(ranked):
 #   3. .sdlc/extensions/<ext-id>/templates/
 #   4. .sdlc/templates/ (core)
 resolve_template() {
+    local state_dir
+    state_dir=$(_sdlc_state_dir "$2") || return 2
+    _sdlc_resolve_template "$1" "$state_dir"
+}
+
+_sdlc_resolve_template() {
     local template_name="$1"
-    local repo_root="$2"
-    local base="$(_sdlc_state_dir "$repo_root")/templates"
+    local state_dir="$2"
+    local base="$state_dir/templates"
 
     case "$template_name" in ""|*[!a-z0-9-]*) return 1 ;; esac
 
@@ -440,7 +446,7 @@ resolve_template() {
     [ -f "$override" ] && echo "$override" && return 0
 
     # Priority 2: Installed presets (sorted by priority from .registry)
-    local presets_dir="$(_sdlc_state_dir "$repo_root")/presets"
+    local presets_dir="$state_dir/presets"
     if [ -d "$presets_dir" ]; then
         local registry_file="$presets_dir/.registry"
         local -a python_cmd=()
@@ -506,7 +512,7 @@ except Exception:
     fi
 
     # Priority 3: Extension-provided templates
-    local ext_dir="$(_sdlc_state_dir "$repo_root")/extensions"
+    local ext_dir="$state_dir/extensions"
     if [ -d "$ext_dir" ]; then
         local sorted_extensions=""
         if ! sorted_extensions=$(_sorted_extension_ids "$ext_dir"); then
@@ -522,7 +528,8 @@ except Exception:
     fi
 
     # Priority 4: Core templates
-    local core="$(_sdlc_plugin_root)/templates/${template_name}.md"
+    local core
+    core="$(_sdlc_plugin_root)/templates/${template_name}.md" || return 2
     [ -f "$core" ] && echo "$core" && return 0
 
     # Template not found in any location.
@@ -538,9 +545,15 @@ except Exception:
 # Usage: CONTENT=$(resolve_template_content "template-name" "$REPO_ROOT")
 # Returns composed content string on stdout; exit code 1 if not found.
 resolve_template_content() {
+    local state_dir
+    state_dir=$(_sdlc_state_dir "$2") || return 2
+    _sdlc_resolve_template_content "$1" "$state_dir"
+}
+
+_sdlc_resolve_template_content() {
     local template_name="$1"
-    local repo_root="$2"
-    local base="$(_sdlc_state_dir "$repo_root")/templates"
+    local state_dir="$2"
+    local base="$state_dir/templates"
 
     case "$template_name" in ""|*[!a-z0-9-]*) return 1 ;; esac
 
@@ -566,7 +579,7 @@ resolve_template_content() {
     local effective_base_found=false
 
     # Priority 2: Installed presets (sorted by priority from .registry)
-    local presets_dir="$(_sdlc_state_dir "$repo_root")/presets"
+    local presets_dir="$state_dir/presets"
     if [ -d "$presets_dir" ]; then
         local registry_file="$presets_dir/.registry"
         local sorted_presets=""
@@ -742,7 +755,7 @@ except Exception as exc:
     fi
 
     # Priority 3: Extension-provided templates (always "replace")
-    local ext_dir="$(_sdlc_state_dir "$repo_root")/extensions"
+    local ext_dir="$state_dir/extensions"
     if [ "$effective_base_found" = false ] && [ -d "$ext_dir" ]; then
         local sorted_extensions=""
         if ! sorted_extensions=$(_sorted_extension_ids "$ext_dir"); then
@@ -765,7 +778,8 @@ except Exception as exc:
     fi
 
     # Priority 4: Core templates (always "replace")
-    local core="$(_sdlc_plugin_root)/templates/${template_name}.md"
+    local core
+    core="$(_sdlc_plugin_root)/templates/${template_name}.md" || return 2
     if [ "$effective_base_found" = false ] && [ -f "$core" ]; then
         layer_paths+=("$core")
         layer_strategies+=("replace")

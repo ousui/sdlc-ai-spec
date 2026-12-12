@@ -27,15 +27,7 @@ def variant(path):
 
 class UnicodeIsolationTests(unittest.TestCase):
     def setUp(self):
-        self.f = storage.StorageTests('runTest')
-        self.f.setUp()
-        self.addCleanup(self.f.doCleanups)
-        probe = self.f.base / 'caf\u00e9-probe'
-        probe.write_text('lookup probe')
-        equivalent = variant(probe).exists()
-        probe.unlink()
-        if not equivalent:
-            self.skipTest('Requires normalization-insensitive and case-insensitive lookup')
+        self.f = storage.alias_fixture(self, normalization=True)
         self.f.init(self.f.b, '--mode', 'local')
         self.control = self.f.b / '.sdlc/transactions/other/proposal.json'
         self.control.parent.mkdir(parents=True)

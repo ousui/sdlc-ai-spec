@@ -55,7 +55,7 @@ class PortScriptBehaviorTests(unittest.TestCase):
         self.assertEqual({p.name for p in (FIXTURE / 'scripts/bash').glob('*.sh')},
                          {Path(name).name for name in SOURCE_FILES if name.endswith('.sh')})
 
-    def package(self):
+    def package(self, source=FIXTURE):
         self.sequence += 1
         package = self.base / ('package-' + str(self.sequence))
         (package / 'scripts/bash').mkdir(parents=True)
@@ -63,12 +63,70 @@ class PortScriptBehaviorTests(unittest.TestCase):
         (package / 'templates').mkdir()
         for helper in ('path_guard.py', 'sdlc_store.py'):
             shutil.copyfile(ROOT / 'src/scripts/python' / helper, package / 'scripts/python' / helper)
-        for raw in (FIXTURE / 'scripts/bash').glob('*.sh'):
+        for raw in (source / 'scripts/bash').glob('*.sh'):
             # Always exercise the production entry point, including its adapters.
             (package / 'scripts/bash' / raw.name).write_text(port.port_script(raw.name, raw.read_text()))
         for template in (ROOT / 'src/templates').glob('*.md'):
             shutil.copyfile(template, package / 'templates' / template.name)
         return package
+
+    def test_template_resolvers_do_not_fall_back_after_store_failure(self):
+        failures = {
+            'store': '',  # Use the real resolver on a missing project.
+            'core': ('_sdlc_state_dir() { echo "$1/.sdlc"; }; '
+                     '_sdlc_plugin_root() { echo "ERROR: missing package" >&2; return 1; }; '),
+        }
+        for source in (FIXTURE, ROOT / 'src/upstream'):
+            common = self.package(source) / 'scripts/bash/common.sh'
+            for resolver in ('resolve_template', 'resolve_template_content'):
+                for layer, fault in failures.items():
+                    with self.subTest(source=source, resolver=resolver, layer=layer):
+                        result = subprocess.run(
+                            [self.shell, '-ec', 'source "$1"; ' + fault + '"$2" plan-template "$3"',
+                             'fixture', str(common), resolver, str(self.base / 'missing project')],
+                            cwd=self.base, env=self.env, text=True, capture_output=True, timeout=10)
+                        self.assertEqual(result.returncode, 2, result.stderr)
+                        self.assertEqual(result.stdout, '')
+                        self.assertEqual(result.stderr.count('ERROR:'), 1, result.stderr)
+
+    def test_store_failure_after_project_binding_stops_setup_and_selection(self):
+        scripts = self.package(ROOT / 'src/upstream') / 'scripts/bash'
+        project = self.base / 'project with spaces'
+        state = project / '.sdlc'
+        feature = state / 'specs/001-selected'
+        feature.mkdir(parents=True)
+        (state / 'init-options.json').write_text('{"script":"sh"}\n')
+        (feature / 'spec.md').write_text('Synthetic spec\n')
+        pointer = state / 'feature.json'
+        pointer.write_text('{"feature_directory":"previous"}\n')
+        # Fail one field lookup only. A retry or a fallback to the package
+        # template would otherwise succeed and conceal the first failure.
+        probe = self.base / 'python3'
+        probe.write_text(
+            '#!/bin/sh\n'
+            'case "$*" in *"sdlc_store.py resolve "*"--field $FAIL_FIELD")\n'
+            '  if [ ! -f "$TRACE" ]; then echo failed > "$TRACE"; exit 1; fi\n'
+            '  echo retried >> "$TRACE" ;;\n'
+            'esac\nexec ' + shlex.quote(sys.executable) + ' "$@"\n')
+        probe.chmod(0o755)
+        for name, field in (('check-prerequisites.sh', 'FEATURE_JSON'),
+                            ('setup-plan.sh', 'SDLC_DIR'), ('setup-tasks.sh', 'SDLC_DIR')):
+            with self.subTest(script=name):
+                if name == 'setup-tasks.sh':
+                    (feature / 'plan.md').write_text('Synthetic plan\n')
+                trace = self.base / (name + '.trace')
+                env = dict(self.env, PATH=str(self.base) + os.pathsep + self.env.get('PATH', os.defpath),
+                           SDLC_INIT_DIR=str(project), SDLC_FEATURE_DIRECTORY=str(feature),
+                           SDLC_FEATURE_NO_PERSIST='0' if field == 'FEATURE_JSON' else '1',
+                           FAIL_FIELD=field, TRACE=str(trace))
+                result = subprocess.run([self.shell, str(scripts / name), '--json'], cwd=project,
+                                        env=env, text=True, capture_output=True, timeout=20)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(result.stdout, '')
+                self.assertEqual(trace.read_text(), 'failed\n')
+                self.assertEqual(pointer.read_text(), '{"feature_directory":"previous"}\n')
+                if name == 'setup-plan.sh':
+                    self.assertFalse((feature / 'plan.md').exists())
 
     def normalize(self, text, project):
         text = reverse_names(text)

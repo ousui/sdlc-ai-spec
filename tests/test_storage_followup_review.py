@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -22,6 +23,71 @@ except ImportError:
 def snapshot(root):
     return {str(path.relative_to(root)): (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)
             for path in root.rglob('*') if path.is_file() and not path.is_symlink()}
+
+
+class EditInventoryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='sdlc-history-')
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name).resolve()
+        self.state = self.project / '.sdlc'
+        self.feature = self.state / 'specs/001-one'
+        self.feature.mkdir(parents=True)
+        (self.feature / 'spec.md').write_text('before')
+
+    def test_history_enumeration_budget_per_edit(self):
+        # Count only visits to the pre-existing transaction directories. Other
+        # filesystem probes vary with OS and volume lookup rules.
+        visits = {}
+        for index in range(100):
+            folder = self.state / 'transactions' / str(index)
+            folder.mkdir(parents=True)
+            for name in ('manifest.json', 'proposal.json'):
+                (folder / name).write_text('{}')
+            info = folder.stat()
+            visits[info.st_dev, info.st_ino] = 0
+        original = os.scandir
+        def counted(path):
+            info = os.fstat(path) if isinstance(path, int) else os.stat(path)
+            identity = info.st_dev, info.st_ino
+            if identity in visits:
+                visits[identity] += 1
+            return original(path)
+        name = 'specs/001-one/spec.md'
+        with mock.patch.object(os, 'scandir', counted):
+            plan = storage.changes.prepare(self.project, 'edit', [], [], [name])
+            self.assertGreater(min(visits.values()), 0)
+            self.assertLessEqual(max(visits.values()), 8)
+            visits = dict.fromkeys(visits, 0)
+            Path(plan['proposal']).write_text(json.dumps({name: {'action': 'replace', 'text': 'after'}}))
+            result = storage.changes.apply(self.project, Path(plan['transaction']))
+            self.assertGreater(min(visits.values()), 0)
+            self.assertLessEqual(max(visits.values()), 13)
+        self.assertEqual(result['status'], 'applied')
+        self.assertEqual((self.state / name).read_text(), 'after')
+
+    def test_each_binding_scans_once_and_rechecks_aliases_to_later_documents(self):
+        context = storage.store.resolve(self.project, cwd=self.project, env={})
+        names = ['specs/001-one/plan.md', 'specs/001-one/spec.md']
+        witness = self.state / 'transactions/previous'
+        witness.mkdir(parents=True)
+        original = os.scandir
+        seen = []
+        def counted(path):
+            if isinstance(path, int) and os.path.samestat(os.fstat(path), witness.stat()):
+                seen.append(path)
+            return original(path)
+        with mock.patch.object(os, 'scandir', counted):
+            bindings = storage.changes.edit_bindings(context, self.state, names)
+            self.assertEqual(len(seen), 1)
+            manifest = {'edit_bindings': bindings}
+            self.assertEqual(storage.changes.transaction_path(context, self.state, manifest, names[0]),
+                             self.state / names[0])
+            self.assertEqual(len(seen), 2)
+            (witness / 'proposal.json').symlink_to(self.state / names[1])
+            with self.assertRaisesRegex(ValueError, 'reserved store path'):
+                storage.changes.transaction_path(context, self.state, manifest, names[0])
+            self.assertEqual(len(seen), 3)
 
 
 class FollowupReviewTests(unittest.TestCase):
@@ -70,6 +136,38 @@ class FollowupReviewTests(unittest.TestCase):
         self.assertEqual(created.returncode, 0, created.stderr)
         self.assertTrue(Path(json.loads(created.stdout)['SPEC_FILE']).is_relative_to(marker))
         self.assertEqual(snapshot(self.f.main / '.sdlc'), parent_before)
+
+    def test_nearest_module_precedes_local_ancestor_then_prefers_its_own_store(self):
+        main, work = self.f.main / 'module', self.f.a / 'module'
+        main.mkdir()
+        nested = work / 'src'
+        nested.mkdir(parents=True)
+        self.f.init(main)
+        self.f.init(self.f.a, '--mode', 'local', '--seed', 'none')
+        parent = self.f.a / '.sdlc'
+        before = snapshot(parent)
+        shared = main / '.sdlc'
+        automatic = storage.store.resolve(cwd=nested, env={})
+        self.assertEqual(automatic, storage.store.resolve(work, cwd=nested, env={}))
+        self.assertEqual(automatic['SDLC_DIR'], str(shared))
+        explicit = storage.store.resolve(cwd=nested, env={'SDLC_INIT_DIR': str(self.f.a)})
+        self.assertEqual(explicit['SDLC_DIR'], str(parent))
+        args = ('--short-name', 'module-request', '--json', 'Module request')
+        saved = self.f.base / 'saved-module'
+        shared.rename(saved)
+        shared.symlink_to(self.f.base / 'missing-module', target_is_directory=True)
+        failed = self.implicit('create-new-feature.sh', *args, cwd=nested)
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        shared.unlink()
+        saved.rename(shared)
+        created = self.implicit('create-new-feature.sh', *args, cwd=nested)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        self.assertTrue(Path(json.loads(created.stdout)['SPEC_FILE']).is_relative_to(shared))
+        self.assertEqual(snapshot(parent), before)
+        self.f.init(work, '--mode', 'local', '--seed', 'none')
+        local = storage.store.resolve(cwd=nested, env={})
+        self.assertEqual(local, storage.store.resolve(work, cwd=nested, env={}))
+        self.assertEqual(local['SDLC_DIR'], str(work / '.sdlc'))
 
     def test_empty_registry_is_invalid_for_main_shared_and_local(self):
         main = self.f.base / 'registry-main'

@@ -5,12 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from project_status import Reader, meaningful_lines
-from sdlc_store import PLUGIN, document_path, feature_path, resolve
+from project_status import Reader, checkboxes
+from sdlc_store import MAX_FILE, PLUGIN, document_path, feature_path, parse_object, resolve
 
 LEDGER = '.task-ids.json'
 
@@ -18,19 +17,14 @@ LEDGER = '.task-ids.json'
 def identifiers(data: bytes | None) -> set[int]:
     if data is None:
         return set()
-    result = set()
-    for _, line in meaningful_lines(data.decode('utf-8-sig')):
-        match = re.match(r'^ *(?:[-+*]|\d+[.)])\s+\[[ xX]\]\s+T(\d{3,})\s+\S', line)
-        if match:
-            result.add(int(match[1]))
-    return result
+    return {int(task_id[1:]) for _, _, _, task_id in checkboxes(data.decode('utf-8-sig')) if task_id}
 
 
 def high_water(data: bytes | None) -> int:
     if data is None:
         return 0
-    record = json.loads(data)
-    if (not isinstance(record, dict) or record.get('schema') != 1 or
+    record = parse_object(data)
+    if (type(record.get('schema')) is not int or record['schema'] != 1 or
             type(record.get('high_water')) is not int or record['high_water'] < 0):
         raise ValueError('Invalid task ID history; preserve it and resolve before allocating IDs')
     return record['high_water']
@@ -59,7 +53,7 @@ def inspect(project: Path, feature: str) -> dict:
     for name in ('tasks.md', LEDGER):
         path = directory / name
         document_path(context, path)
-        info, data = reader.raw(path)
+        info, data = reader.raw(path, max_bytes=MAX_FILE)
         if info['state'] not in ('present', 'empty', 'missing'):
             raise ValueError('Cannot read task numbering input: ' + name + ' (' + info['state'] + ')')
         if info['state'] == 'missing':

@@ -1,7 +1,7 @@
 """Machine-contract and read-only localization precheck regressions.
 
-These tests protect maintenance-time localization validation. They do not change
-or claim to validate arbitrary model semantics in the 11 distributed Skills.
+These tests protect maintenance-time localization validation. They do not
+claim to validate arbitrary model semantics in the distributed Skills.
 """
 from __future__ import annotations
 
@@ -82,6 +82,110 @@ class MachineContractTests(unittest.TestCase):
 
 
 class LocalizationPrecheckTests(unittest.TestCase):
+    def assert_review_rejected(self, name: str, copy_root: Path) -> None:
+        catalog = copy_root / 'catalog.json'
+        before = catalog.read_bytes()
+        with patch.object(localize, 'LOCALES', copy_root):
+            with self.assertRaises(localize.LocalizationError):
+                localize.precheck_review(name)
+            with self.assertRaises(localize.LocalizationError):
+                localize.record_review(name, 'fixture review')
+        self.assertEqual(before, catalog.read_bytes())
+
+    def test_script_and_output_field_drift_cannot_be_recorded(self):
+        for name, old, new in (
+            ('analyze', 'check-prerequisites.sh', 'setup-plan.sh'),
+            ('clarify', '/scripts/bash/', '/scripts/other/'),
+            ('checklist', '--template checklist-template', '--template spec-template'),
+            ('tasks', 'TASKS_TEMPLATE_CONTENT', 'OTHER_CONTENT'),
+            ('tasks', '`TASKS_TEMPLATE`', '`OTHER_PATH`'),
+            ('specify', 'TEMPLATE_CONTENT', 'OTHER_CONTENT'),
+            ('specify', 'FEATURE_NUM', 'FEATURE_COUNT'),
+            ('plan', 'BRANCH', 'OTHER'),
+            ('plan', 'IMPL_PLAN', 'OTHER_PLAN'),
+            ('clarify', '`TASKS`', '`OTHER`'),
+        ):
+            with self.subTest(name=name, token=old), tempfile.TemporaryDirectory() as temp:
+                copy_root = Path(temp) / 'zh'
+                shutil.copytree(localize.LOCALES, copy_root)
+                path = copy_root / 'workflows' / f'{name}.md'
+                text = path.read_text()
+                self.assertIn(old, text)
+                path.write_text(text.replace(old, new, 1))
+                self.assert_review_rejected(name, copy_root)
+
+    def test_swapping_template_content_and_fallback_path_is_rejected(self):
+        with self.assertRaises(localize.LocalizationError):
+            localize.validate_translation_contract(
+                'tasks', 'Read TASKS_TEMPLATE_CONTENT, falling back to TASKS_TEMPLATE.',
+                '读取 TASKS_TEMPLATE，缺失时使用 TASKS_TEMPLATE_CONTENT。')
+
+    def test_check_rejects_changed_description_with_unchanged_body(self):
+        data = localize.catalog()
+        data['commands']['plan']['metadata']['description']['zh_CN'] = '生成清单'
+        with patch.object(localize, 'catalog', return_value=data):
+            with self.assertRaisesRegex(localize.LocalizationError, 'description: plan'):
+                localize.check_all()
+
+    def test_description_requires_its_reviewer_and_matching_body_digests(self):
+        data = localize.catalog()
+        original = {'description': localize.source_description('plan')}
+        for field in ('reviewer', 'review_sha256', 'source_sha256', 'translation_sha256'):
+            with self.subTest(field=field):
+                changed = copy.deepcopy(data)
+                rec = changed['commands']['plan']
+                target = rec if field in ('source_sha256', 'translation_sha256') else rec['metadata']['description']
+                del target[field]
+                with patch.object(localize, 'catalog', return_value=changed):
+                    with self.assertRaisesRegex(localize.LocalizationError, 'description: plan'):
+                        localize.translated_metadata('plan', original)
+
+    def test_description_review_rejects_stale_source_and_missing_machine_files(self):
+        for field, value in (('source', 'Different input.'), ('zh_CN', '追加到任务清单。'),
+                             ('zh_CN', ''), ('zh_CN', None)):
+            with self.subTest(field=field, value=value), tempfile.TemporaryDirectory() as temp:
+                copy_root = Path(temp) / 'zh'
+                shutil.copytree(localize.LOCALES, copy_root)
+                data = localize.catalog()
+                data['commands']['converge']['metadata']['description'][field] = value
+                (copy_root / 'catalog.json').write_text(json.dumps(data))
+                self.assert_review_rejected('converge', copy_root)
+
+    def test_explicit_description_review_preserves_body_credit_and_ignores_ui_hint(self):
+        with tempfile.TemporaryDirectory() as temp:
+            copy_root = Path(temp) / 'zh'
+            shutil.copytree(localize.LOCALES, copy_root)
+            data = localize.catalog()
+            rec = data['commands']['plan']
+            desc = rec['metadata']['description']
+            desc['zh_CN'] = '使用方案模板规划实施工作，生成设计产物。'
+            del rec['metadata']['argument-hint']
+            (copy_root / 'catalog.json').write_text(json.dumps(data))
+            with patch.object(localize, 'LOCALES', copy_root):
+                self.assertEqual(localize.precheck_review('plan')['status'], 'PASS')
+                updated = localize.record_review('plan', 'fixture review')
+                self.assertEqual(updated['reviewer'], rec['reviewer'])
+                self.assertEqual(updated['metadata']['description']['reviewer'], 'fixture review')
+                original = {'description': desc['source'], 'argument-hint': 'Changed upstream hint'}
+                meta = localize.translated_metadata('plan', original)
+                self.assertEqual(meta['description'], desc['zh_CN'])
+
+    def test_review_of_changed_body_renews_description_binding(self):
+        with tempfile.TemporaryDirectory() as temp:
+            copy_root = Path(temp) / 'zh'
+            shutil.copytree(localize.LOCALES, copy_root)
+            path = copy_root / 'workflows/plan.md'
+            path.write_text(path.read_text() + '\n')
+            with patch.object(localize, 'LOCALES', copy_root):
+                old = localize.catalog()['commands']['plan']['metadata']['description']
+                localize.precheck_review('plan')
+                updated = localize.record_review('plan', 'fixture body review')
+                self.assertEqual(updated['reviewer'], 'fixture body review')
+                desc = updated['metadata']['description']
+                self.assertNotEqual(old['review_sha256'], desc['review_sha256'])
+                self.assertEqual(desc['reviewer'], 'fixture body review')
+                localize.translated_metadata('plan', {'description': old['source']})
+
     def test_precheck_all_current_items_is_read_only(self):
         catalog = localize.LOCALES / 'catalog.json'
         before = catalog.read_bytes()

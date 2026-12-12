@@ -5,6 +5,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,12 @@ sys.path.insert(0, sys.argv[1])
 import init_project as initializer
 project, phase, feature = Path(sys.argv[2]), sys.argv[3], sys.argv[4]
 publish, publish_directory = initializer.publish, initializer.publish_new_directory
+link = os.link
+def interrupted_link(source, destination, *args, **kwargs):
+    link(source, destination, *args, **kwargs)
+    if phase.startswith('linked:') and Path(destination) == project / '.sdlc' / phase[7:]:
+        os._exit(73)
+os.link = interrupted_link
 def interrupted(path, data, expected):
     if phase == 'before-intent' and path.name == '.init-pending.json':
         os._exit(73)
@@ -53,6 +60,108 @@ class InitProcessCrashTests(unittest.TestCase):
         self.f.setUp()
         self.addCleanup(self.f.doCleanups)
         self.f.feature(self.f.main)
+
+    def test_local_import_preview_and_preserved_constitution_report_their_own_actions(self):
+        preview = self.f.init(self.f.a, '--mode', 'local', '--dry-run')
+        self.assertFalse((self.f.a / '.sdlc').exists())
+        actual = self.f.init(self.f.a, '--mode', 'local')
+        repeat = self.f.init(self.f.a, '--mode', 'local')
+        for result in (preview, actual, repeat):
+            self.assertEqual(result['binding']['mode'], 'local')
+            self.assertEqual(result['binding']['SDLC_DIR'], str(self.f.a / '.sdlc'))
+            self.assertEqual(result['binding']['FEATURE_JSON'], str(self.f.a / '.sdlc/feature.json'))
+        self.assertEqual([r['constitution_source'] for r in (preview, actual, repeat)],
+                         ['authority-import', 'authority-import', 'preserved'])
+        self.assertEqual([r['constitution_provenance'] for r in (preview, actual, repeat)],
+                         ['would_import', 'imported', 'preserved'])
+        self.assertEqual(sorted(preview['created']), sorted(actual['created']))
+        self.assertEqual(repeat['status'], 'unchanged')
+
+    def crash_after_link(self, project, name):
+        process = subprocess.run([sys.executable, '-I', '-B', '-c', CHILD, str(storage.SCRIPTS),
+                                  str(project), 'linked:' + name, '001-one'],
+                                 cwd=project, env=self.f.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(process.returncode, 73, process.stdout + process.stderr)
+        state = project / '.sdlc'
+        self.assertTrue((state / '.init-pending.json').is_file())
+        staged, = state.rglob('.sdlc-init-*')
+        self.assertTrue(staged.samefile(state / name))
+        self.assertEqual(staged.stat().st_nlink, 2)
+        self.f.runpy('sdlc_store.py', 'recover-lock', project=project)
+        return staged
+
+    def test_retry_after_real_link_before_cleanup_at_every_publication(self):
+        for index, name in enumerate(('init-options.json', 'README.md', '.gitignore',
+                                      'memory/constitution.md', 'memory/.constitution-template.json',
+                                      'memory/long-term.md', 'specs/001-one/spec.md')):
+            with self.subTest(name=name):
+                project = self.f.base / f'linked-{index}'
+                self.f.git('worktree', 'add', '-q', '-b', project.name, str(project))
+                state = project / '.sdlc'
+                staged = self.crash_after_link(project, name)
+                target = state / name
+                identity = initializer.published_identity(target.stat())
+                flags = ('--mode', 'local', '--feature', '001-one')
+                preview = self.f.init(project, *flags, '--dry-run')
+                self.assertIn(staged.name, ' '.join(preview['warnings']))
+                self.assertTrue(staged.samefile(target))
+                result = self.f.init(project, *flags)
+                self.assertIn(staged.name, ' '.join(result['warnings']))
+                self.assertEqual(result['status'], 'completed')
+                self.assertFalse(staged.exists())
+                self.assertFalse((state / '.init-pending.json').exists())
+                self.assertEqual(initializer.published_identity(target.stat()), identity)
+                self.assertEqual(target.stat().st_nlink, 1)
+                self.assertTrue((state / 'specs/001-one/spec.md').is_file())
+                self.f.runpy('sdlc_store.py', 'resolve', project=project)
+                self.assertEqual(self.f.init(project, *flags)['status'], 'unchanged')
+
+    def test_later_local_revision_can_finish_the_original_configuration_publication(self):
+        staged = self.crash_after_link(self.f.a, 'init-options.json')
+        options = staged.read_bytes()
+        upgraded = self.f.base / 'next-package'
+        shutil.copytree(storage.PACKAGE, upgraded)
+        meta = upgraded / 'UPSTREAM.json'
+        data = json.loads(meta.read_bytes())
+        prefix, revision = data['port_version'].rsplit('.', 1)
+        data['port_version'] = prefix + '.' + str(int(revision) + 1)
+        meta.write_text(json.dumps(data))
+        with mock.patch.object(storage, 'SCRIPTS', upgraded / 'scripts/python'):
+            result = self.f.init(self.f.a, '--mode', 'local', '--feature', '001-one')
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual((self.f.a / '.sdlc/init-options.json').read_bytes(), options)
+        self.assertFalse(staged.exists())
+        self.assertFalse((self.f.a / '.sdlc/.init-pending.json').exists())
+
+    def test_unproven_stages_are_never_deleted(self):
+        state = self.f.a / '.sdlc'
+        staged = self.crash_after_link(self.f.a, 'init-options.json')
+        target = state / 'init-options.json'
+        original = target.read_bytes()
+        def rejected():
+            before = storage.files(state)
+            result = self.f.runpy('init_project.py', '--mode', 'local', '--feature', '001-one',
+                                  project=self.f.a, ok=False)
+            self.assertIn(staged.name, result.stderr)
+            self.assertEqual(storage.files(state), before)
+        other = state / '.sdlc-init-abcdefgh'
+        other.write_bytes(original)
+        rejected()
+        other.unlink()
+        os.link(target, self.f.a / 'third-link')
+        rejected()
+        (self.f.a / 'third-link').unlink()
+        pending = state / '.init-pending.json'
+        intent = pending.read_bytes()
+        pending.unlink()
+        rejected()
+        pending.write_bytes(intent)
+        target.write_bytes(original.replace(b'"sdlc_version"', b'"user_version"'))
+        rejected()
+        target.write_bytes(original)
+        staged.unlink()
+        staged.write_bytes(original)
+        rejected()
 
     def crash_matrix(self, equivalent):
         if equivalent:

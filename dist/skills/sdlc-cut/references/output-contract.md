@@ -23,7 +23,7 @@
 ## 路径与输入
 
 - project：经过解析的绝对项目根目录。所有正式输出相对这个目录。
-- feature：一个现有正式需求目录；source.directory 相对 project，且不得是项目根或 .sdlc 根。
+- feature：一个现有正式需求目录，source.directory 为 project 下 `.sdlc/specs` 的直接子目录。
 - feature workspace：project/.sdlc/cuts/<operation_id>，仅一个直接子目录。可指定名字，不支持放到其他任意位置。
 - intake：一个或多个明确文件，或至多一份 stdin 原始文字；项目可以尚未初始化。
 - intake workspace：项目内一个明确普通目录，不能靠它伪造 .sdlc；未指定目录时只在会话预览。
@@ -39,7 +39,7 @@
 | 字段 | 类型 | 定义 |
 | --- | --- | --- |
 | format_version | integer | 固定为 1 |
-| operation_id | string | 本次操作名，等于操作目录名；非需求编号 |
+| operation_id | string | 等于操作目录名，匹配 `[A-Za-z][A-Za-z0-9_-]*`，如 `cut-example` |
 | project | string | 绝对项目根目录 |
 | kind | string | feature 或 intake |
 | source | object | 下节规定的来源身份 |
@@ -57,6 +57,8 @@
 | handoff | object | first_target（可 null）、instruction；不写原生选择 |
 | decision | object | boundary_confirmed、apply_authorized、basis |
 | content_review | object | completed、summary、limitations |
+
+inspect 创建预览前检查操作名。旧版留下的不合规预览若没有回执，保留原目录，用合规名称重新 inspect。任何已有回执均须先核对原操作。
 
 字段类型和必需条件由标准库校验实现。未知 format_version 拒绝；已知版本的未知顶层字段报告，避免拼错 silently ignored。不要加会改变业务状态的扩展字段。
 
@@ -86,7 +88,7 @@ source_files 每项：
 - handling：input、history 或 ignored。
 - reason：该文件用途或保留理由。
 
-feature 的清单必须覆盖来源目录全部普通文件；任何新增、删除、修改都触发重新分析。恢复时只豁免本次固定的来源说明。实际作为判断或引用依据的文件必须有快照。
+feature 的清单必须覆盖来源目录全部普通文件。任何新增、删除、修改都触发重新分析。无法完整枚举目录时停止，已开始发布的操作保留未完成回执。恢复时只豁免本次固定的来源说明。实际作为判断或引用依据的文件必须有快照。
 
 来源定位 source_ref 用对象，不依赖 Markdown HTML 锚点：
 
@@ -141,11 +143,11 @@ task_mapping 每项：
 }
 ~~~
 
-单一后继内任务编号唯一。来源和目标的勾选值必须与实际快照/草稿一致。一个来源任务拆成多个义务时，各目标描述应明确；共享建设只保留一个执行责任。
+与 STATUS 共用可见复选框和任务识别规则，按实际行号定位。每份来源或后继任务表内，T001 与 T0001 视为重复编号，引用保留原拼写。来源和目标的勾选值必须与实际快照/草稿一致。一个来源任务拆成多个义务时，各目标描述应明确，共享建设只保留一个执行责任。
 
 checklist_mapping 使用同样的 source_ref/source_checked/destinations/carryover_ids/reason 结构。没有稳定条目 ID 时，destinations 使用 lines:[起始,结束] 代替 anchor。适用清单条目都有处置；取消或不适用条目的依据记在 items/reason 中，不能删除未勾项绕过原流程。
 
-所有源任务/清单项均须可定位并有处置。无法按已支持格式清点时，明确输出不支持位置，要求 Agent 提供逐项行段映射并复核，不把扫描得到 0 当成实际没有任务。
+所有源任务/清单项均须可定位并有处置。同一来源条目可拆成多项义务，其 destinations 的目标集合必须等于对应 items 中未排除义务的目标并集。无法按已支持格式清点时，明确输出不支持位置，要求 Agent 提供逐项行段映射并复核，不把扫描得到 0 当成实际没有任务。
 
 ## 实现、依赖与决定
 
@@ -199,7 +201,7 @@ intake 的 operation_directory 为普通操作目录的项目相对位置。该�
 
 两类标记都随草稿计算摘要。路径与当前记录一致，不从任意未校验的标记跳转到项目外。
 
-父说明不能单独证明已完成；需匹配本次回执身份和 applied_at。后继说明用于确认本次目录归属。一个同内容文件但没有操作归属，不能接管。
+父说明不能单独证明已完成。导入的来源带有父说明但本地缺少回执时，inspect 只在已解析的权威库核对原方案、完成回执和来源说明摘要。能唯一核实时返回既有后继，不保证当前副本已导入全部后继。否则停止核对，禁止重复拆分。后继说明用于确认本次目录归属，允许以该后继为新的拆分来源。
 
 ## receipt.json
 
@@ -214,6 +216,8 @@ intake 的 operation_directory 为普通操作目录的项目相对位置。该�
 | targets | array | key、directory、origin_path、origin_sha256 |
 | writes | array | 固定全部输出：path、sha256、role、target、completed |
 | applied_at | string/null | 完成前 null；全部写入验证后为 UTC ISO 8601 时间 |
+
+feature 的 inspect 和 apply 先取资料库写锁，再取 CUT 锁。锁冲突时保留原操作，待释放后重试。intake 不需要资料库写锁。
 
 writes.path 相对 project；role 为 successor-origin、successor-material、source-notice。source-notice 的 target 为 null，其他为目标 key。所有字段在正式发布前固定，completed 逐项更新。回执采用同目录临时文件加原子替换保存，不能据此声称多个需求目录是全局事务。
 

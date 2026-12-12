@@ -144,7 +144,7 @@ $ARGUMENTS
 
 ## 执行步骤
 
-1. **准备**：在仓库根目录运行 `SDLC_HOST=c@@SDLC_BIND_0146@@ SDLC_INIT_DIR="${SDLC_PROJECT_ROOT:?}" bash "${SDLC_PLUGIN_ROOT:?}/scripts/bash/check-prerequisites.sh" --json --template checklist-template`，解析 JSON 中的 FEATURE_DIR、AVAILABLE_DOCS 列表及 TEMPLATE_CONTENT。
+1. **准备**：在仓库根目录运行 `SDLC_HOST=c@@SDLC_BIND_0146@@ SDLC_INIT_DIR="${SDLC_PROJECT_ROOT:?}" bash "${SDLC_PLUGIN_ROOT:?}/scripts/bash/check-prerequisites.sh" --json --require-spec --template checklist-template`，解析 JSON 中的 FEATURE_DIR、AVAILABLE_DOCS 列表及 TEMPLATE_CONTENT。
    - 全部文件路径必须为绝对路径。
    - 参数包含单引号（如 "I'm Groot"）时，使用转义语法，如 'I'\''m Groot'；可以使用双引号时也可写作 "I'm Groot"。
 
@@ -190,7 +190,7 @@ $ARGUMENTS
 
 5. **加载功能上下文**：从 FEATURE_DIR 读取：
    - spec.md：功能需求和范围。
-   - plan.md（若存在）：技术细节、依赖。
+   - plan.md：技术细节、依赖。
    - tasks.md（若存在）：实施任务。
 
    **上下文加载策略：**

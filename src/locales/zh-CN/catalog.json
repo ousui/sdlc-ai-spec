@@ -107,10 +107,10 @@
     },
     "checklist": {
       "source_path": "src/upstream/templates/commands/checklist.md",
-      "source_sha256": "6edc6b8624f14d7df8a0f81cb429af14dc8b902ff1c2a367c73629202e19a938",
-      "translation_sha256": "8c2c1e3e4a3f1035cb5829d7c77ea85ef76ea2f51e9c4f9c3a3c7203325f9e6e",
+      "source_sha256": "915f9d736cfd98781b38b41dd4f04a78d7838230014109cb7ab329f5413a9d1c",
+      "translation_sha256": "9f21ac8c1453e17781b743b8cd894db796815a2bd4dcfe4f7de64de89acb09d2",
       "status": "reviewed",
-      "reviewer": "sdlc-maintain-upgrade AI review",
+      "reviewer": "sdlc-maintain-upgrade AI review (Codex semantic_review)",
       "metadata": {
         "description": {
           "source": "Generate a custom checklist for the current feature based on user requirements.",

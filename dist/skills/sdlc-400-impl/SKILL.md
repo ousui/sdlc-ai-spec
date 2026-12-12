@@ -5,7 +5,7 @@ compatibility: Requires an initialized .sdlc project, Bash and Python 3.9+; run 
 metadata:
   author: github-spec-kit
   source: templates/commands/implement.md
-  version: 1.4.6
+  version: 1.5.0
 ---
 
 # SDLC AI SPEC sdlc-400-impl

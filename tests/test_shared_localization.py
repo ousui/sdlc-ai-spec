@@ -32,6 +32,13 @@ class SharedLocalizationTests(unittest.TestCase):
         for path in ('../spec.md', '/spec.md', './wrong/spec.md', './spec.md#wrong', 'spec.md'):
             with self.subTest(path=path), self.assertRaises(localize.LocalizationError):
                 localize.validate_presentation_contract('plan-template', source, translated.replace('./spec.md', path))
+        for broken in ('![spec.md]', r'\[spec.md]', '【spec.md]'):
+            with self.subTest(broken=broken), self.assertRaises(localize.LocalizationError):
+                localize.validate_presentation_contract('plan-template', source, translated.replace('[spec.md]', broken))
+        for target in ('./docs(v2)/spec.md#intro', '\n./spec.md#intro\n'):
+            with self.subTest(target=target), self.assertRaises(localize.LocalizationError):
+                localize.validate_presentation_contract('plan-template', source.replace('./spec.md', target),
+                                                        translated.replace('./spec.md', target.replace('intro', 'other')))
 
     def test_all_public_skills_have_one_entry_without_exceptions(self):
         package=ROOT/'dist'

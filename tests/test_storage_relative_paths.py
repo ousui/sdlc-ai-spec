@@ -84,6 +84,35 @@ class RelativeStorePathTests(unittest.TestCase):
                 self.shell('setup-plan.sh', str(feature), no_persist=True)
                 self.assertEqual((own.read_bytes(), own.stat().st_mtime_ns), before)
 
+    def test_newline_named_directory_is_not_a_logical_store_marker(self):
+        (self.a / 'nested').mkdir()
+        for name in ('\n', '.sdlc\n'):
+            (self.a / name).mkdir()
+            (self.a / name / 'spec.md').write_text('Selected\n')
+        for shared in (True, False):
+            if not shared:
+                authority = self.base / 'authority'
+                (self.main / '.sdlc').rename(authority)
+                self.runpy('sdlc_store.py', 'register', '--authority', str(authority))
+            own = Path(self.binding(self.a)['FEATURE_JSON'])
+            for value in ('\n', '.sdlc\n', './.sdlc\n', 'nested/../.sdlc\n', str(self.a / '.sdlc\n')):
+                with self.subTest(shared=shared, value=value):
+                    selected = (self.a / value).resolve()
+                    paths = self.shell('project-paths.sh', value)
+                    self.assertEqual(Path(paths['FEATURE_DIR']).resolve(), selected)
+                    plan = self.shell('setup-plan.sh', value)
+                    self.assertEqual(Path(plan['IMPL_PLAN']).resolve(), selected / 'plan.md')
+                    self.assertTrue((selected / 'plan.md').is_file())
+                    self.assertEqual(json.loads(own.read_text())['feature_directory'],
+                                     value.removeprefix(str(self.a) + '/'))
+                    if value == '\n':
+                        before = own.read_bytes(), own.stat().st_mtime_ns
+                        self.assertEqual(self.init(self.a, '--mode', 'shared')['status'], 'unchanged')
+                        self.assertEqual((own.read_bytes(), own.stat().st_mtime_ns), before)
+                    self.assertFalse((self.main / '.sdlc\n').exists())
+                    self.assertFalse((self.base / 'authority\n').exists())
+                    self.assertFalse((self.a / '.sdlc').exists())
+
     def test_shared_equivalent_relative_paths_preserve_store_and_noop_selection(self):
         self.check_shared_spellings()
 

@@ -35,6 +35,18 @@ def _signature(value: os.stat_result) -> tuple:
     return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
 
 
+def _display_float(raw: str):
+    """Keep nonzero underflow distinguishable from an actual zero in a report."""
+    number = float(raw)
+    if number == 0 and re.search('[1-9]', raw.lower().partition('e')[0]):
+        # This marker, like an overflowing float, cannot be emitted as JSON.
+        return _UNDERFLOW
+    return number
+
+
+_UNDERFLOW = object()
+
+
 class Reader:
     """Inspect only requested paths; refuse plugin aliases and special files."""
     def __init__(self, plugin: Path):
@@ -124,7 +136,7 @@ class Reader:
         if text is None:
             return info, None
         try:
-            data = parse_json(text)
+            data = parse_json(text, parse_float=_display_float)
             if not isinstance(data, dict):
                 info['state'] = 'invalid_json_type'
                 return info, None
@@ -195,15 +207,29 @@ def _visible_comment_text(line: str, in_comment: bool) -> tuple:
     return ''.join(visible), in_comment
 
 
-def _list_content(line: str) -> int | None:
-    # A thematic break takes precedence over a bullet even with spaces.
-    if re.fullmatch(r' *(?:-(?: *-){2,}|\*(?: *\*){2,}) *', line):
-        return None
-    marker = re.match(r'^ *(?:[-+*]|\d+[.)])(?:( {1,4})(?=\S)| *$)', line)
-    if not marker:
-        return None
-    # An empty item has one implicit space after its marker.
-    return marker.end() if marker[1] else len(line.rstrip(' ')) + 1
+_BREAK = re.compile(r' {0,3}(?:-(?: *-){2,}|\*(?: *\*){2,}|_(?: *_){2,}) *\Z')
+_ITEM = re.compile(r' {0,3}([-+*]|[0-9]{1,9}[.)])(?:( {1,4})(?=\S)| *\Z)')
+
+
+def _list_content(line: str, base: int, paragraph: int | None):
+    """Identify list containers on this line, before looking for a fence."""
+    levels = []
+    previous_marker = None
+    while marker := _ITEM.match(line, base):
+        # A run of identical bullets that did not form a break cannot
+        # become one by removing another copy of the same bullet.
+        if marker[1] != previous_marker and _BREAK.match(line, base):
+            break
+        previous_marker = marker[1]
+        # An empty marker cannot interrupt a paragraph (a dash may
+        # underline a Setext heading). Only 1 can start an ordered list here.
+        if paragraph == base and (not marker[2] or len(marker[1]) > 1 and int(marker[1][:-1]) != 1):
+            break
+        if not marker[2]:
+            return levels + [marker.end(1) + 1], True
+        base = marker.end()
+        levels.append(base)
+    return levels, False
 
 
 def _opening_fence(line: str, base: int):
@@ -224,12 +250,20 @@ def meaningful_lines(text: str):
     comment = False
     example_level = None
     list_indents = []
+    empty_item = False
+    paragraph = None
     example_title = re.compile(
         r'^(?:\d+[.)]\s*)?(?:parallel\s+examples?|usage\s+examples?|examples?|示例|用法示例|并行示例)'
         r'(?:\s*[:：].*|\s*[（(].*[)）])?$', re.I)
     for number, raw in enumerate(text.splitlines(), 1):
         line = raw.expandtabs(4)
         indent = len(line) - len(line.lstrip(' '))
+        prior, paragraph = paragraph, None
+        # A marker alone may take its content on the next line. An
+        # intervening blank ends just this empty item, not its parent.
+        if empty_item and not line.strip():
+            list_indents.pop()
+        empty_item = False
         # A list fence ends with its containing item. Reprocess the first
         # nonblank line outside that item, including a sibling task.
         if fence is not None and indent < fence[2] and line.strip():
@@ -240,7 +274,7 @@ def meaningful_lines(text: str):
             if close:
                 fence = None
             continue
-        item = None
+        levels = []
         if not comment and line.strip():
             while list_indents and indent < list_indents[-1]:
                 list_indents.pop()
@@ -248,11 +282,10 @@ def meaningful_lines(text: str):
             # HTML-looking text in an indented code block is also literal.
             if indent - base >= 4:
                 continue
-            item = _list_content(line)
-            fence = _opening_fence(line, item if item is not None else base)
+            levels, empty_item = _list_content(line, base, prior)
+            fence = _opening_fence(line, levels[-1] if levels else base)
             if fence:
-                if item is not None:
-                    list_indents.append(item)
+                list_indents.extend(levels)
                 continue
         else:
             base = list_indents[-1] if list_indents else 0
@@ -262,12 +295,17 @@ def meaningful_lines(text: str):
             continue
         # A closing HTML comment may reveal a marker or fence.
         if line != raw_line:
-            item = _list_content(line)
-            fence = _opening_fence(line, item if item is not None else base)
-        if item is not None:
-            list_indents.append(item)
+            levels, empty_item = _list_content(line, base, prior)
+            fence = _opening_fence(line, levels[-1] if levels else base)
+        list_indents.extend(levels)
         if fence:
             continue
+        content = levels[-1] if levels else base
+        body = line[content:]
+        if (not empty_item and not _BREAK.match(line, content)
+                and not re.match(r'^ {0,3}#{1,6}(?: |$)', body)
+                and not (prior == content and re.fullmatch(r' {0,3}(?:=+|-+) *', body))):
+            paragraph = content
         heading = re.match(r'^ {0,3}(#{1,6})\s+(.+)', line)
         if heading:
             level = len(heading[1])
@@ -376,12 +414,12 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
             warn('directory_truncated', info)
 
     def check_reported_fields(fields: dict, info: dict, *keys: str):
-        # A valid JSON exponent can overflow a Python float. Only the
-        # affected display field is unknown; never serialize it as Infinity.
+        # Validate the actual UTF-8 representation, including nested values.
+        # Only the affected display field is unknown.
         for key in keys:
             try:
-                json.dumps(fields[key], allow_nan=False)
-            except (ValueError, RecursionError):
+                json.dumps(fields[key], allow_nan=False, ensure_ascii=False).encode('utf-8')
+            except (ValueError, TypeError, RecursionError):
                 warn('unrepresentable_' + key, info)
                 fields[key] = None
 

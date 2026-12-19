@@ -19,7 +19,7 @@ class UvToolingTests(unittest.TestCase):
         self.assertEqual(data['project']['dependencies'], [])
         self.assertEqual(data['project']['requires-python'], '>=3.11,<3.16')
         self.assertEqual(set(data['dependency-groups']['dev']), {
-            'jsonschema==4.26.0', 'pyyaml==6.0.3',
+            'jsonschema==4.26.0', 'markdown-it-py==4.3.0', 'pyyaml==6.0.3',
         })
         self.assertFalse(data['tool']['uv']['package'])
         self.assertEqual(data['tool']['uv']['required-version'], '>=0.12.13,<0.13')
@@ -33,6 +33,7 @@ class UvToolingTests(unittest.TestCase):
         self.assertIn('name = "sdlc-ai-spec-tooling"', lock)
         for name, version in {
             'jsonschema': '4.26.0', 'pyyaml': '6.0.3', 'attrs': '26.1.0',
+            'markdown-it-py': '4.3.0', 'mdurl': '0.1.2',
             'jsonschema-specifications': '2025.9.1', 'referencing': '0.37.0',
             'rpds-py': '2026.6.3', 'typing-extensions': '4.16.0',
         }.items():

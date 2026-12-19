@@ -16,11 +16,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from typing import Any, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/python"))
 from project_status import checkboxes
-from sdlc_store import resolve as resolve_store, same_path, write_lock
+from sdlc_store import case_sensitive, resolve as resolve_store, same_path, write_lock
 
 
 TOP = {"format_version", "operation_id", "project", "kind", "source", "source_files",
@@ -155,6 +156,12 @@ def disjoint(a: Path, b: Path, label: str) -> None:
     depth = min(len(a.parts), len(b.parts))
     check(not same_path(Path(*a.parts[:depth]), Path(*b.parts[:depth])),
           f"{label} 相互包含或重合：{a} / {b}")
+    # Two as-yet absent siblings have no inode to compare. A newer volume
+    # may fold letters that are still unassigned in this Python version.
+    if (len(a.parts) == len(b.parts) and not a.exists() and not b.exists()
+            and any(unicodedata.category(c) == "Cn" for c in a.name + b.name)
+            and a.parent.samefile(b.parent)):
+        check(case_sensitive(a.parent), f"{label} 含当前 Unicode 版本无法核实大小写的名称：{a} / {b}")
 
 
 def scope(project: Path, kind: str, operation: Path) -> Path:
@@ -408,11 +415,20 @@ def existing_feature_ops(project: Path, source_rel: str, *,
         check(record.get("project") == str(project) and record.get("kind") == "feature" and
               record.get("operation_id") == child.name, f"CUT 操作身份冲突：{child}")
         directory = record["source"].get("directory") if isinstance(record.get("source"), dict) else None
-        if not directory:
+        if not isinstance(directory, str) or not directory:
             continue
-        recorded = within(lookup, directory, "source.directory")
-        if recorded != source and not (recorded.is_dir() and recorded.samefile(source)):
-            continue
+        if directory != source_rel:
+            # Only examine a leaf in the verified specs directory. A moved
+            # unrelated source may now be a symlink; never follow that link.
+            relative = rel(directory, "source.directory")
+            if relative.parent != PurePosixPath(".sdlc/specs"):
+                continue
+            try:
+                recorded = (source.parent / relative.name).lstat()
+            except FileNotFoundError:
+                continue
+            if not os.path.samestat(recorded, source.stat()):
+                continue
         receipt = read_receipt(child / "receipt.json")
         # Preserve legacy drafts that could never pass schema(). A receipt,
         # even a partial one, always requires the original operation.
@@ -557,7 +573,7 @@ def inspect(args: argparse.Namespace) -> dict[str, Any]:
                 if old_op != operation:
                     return {"command": "inspect", "status": "existing_preview", "operation_directory": str(old_op),
                             "targets": old.get("targets", []), "errors": [], "limitations": []}
-                return refresh_preview(project, "feature", operation, args.source, args.observe_code, old)
+                return refresh_preview(project, "feature", operation, [old["source"]["directory"]], args.observe_code, old)
             return create_preview(project, "feature", operation, args.source, args.observe_code)
     check(args.kind == "intake", "kind 无效", 2)
     if not operation.exists():
@@ -1202,6 +1218,7 @@ def write_intents(record: dict[str, Any], project: Path, operation: Path, plan_s
 def bind_receipt(receipt: dict[str, Any], intended: dict[str, Any]) -> None:
     object_fields(receipt, {"format_version", "operation_id", "project", "kind", "source", "plan_sha256",
                             "targets", "writes", "applied_at"}, "receipt")
+    check(type(receipt["format_version"]) is int, "receipt.format_version 格式错误")
     for key in ("format_version", "operation_id", "project", "kind", "source", "plan_sha256", "targets"):
         check(receipt[key] == intended[key], f"receipt.{key} 与原方案不符")
     check(isinstance(receipt["writes"], list) and len(receipt["writes"]) == len(intended["writes"]),
@@ -1211,9 +1228,14 @@ def bind_receipt(receipt: dict[str, Any], intended: dict[str, Any]) -> None:
         bool_value(got["completed"], "receipt.write.completed")
         for key in ("path", "sha256", "role", "target"):
             check(got[key] == want[key], f"receipt.writes.{key} 与写入意图不符")
-    check(receipt["applied_at"] is None or isinstance(receipt["applied_at"], str) and receipt["applied_at"],
-          "receipt.applied_at 格式错误")
-    if receipt["applied_at"]:
+    stamp = receipt["applied_at"]
+    if stamp is not None:
+        check(isinstance(stamp, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)", stamp),
+              "receipt.applied_at 须为 UTC 时间")
+        try:
+            dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise CutError("receipt.applied_at 格式错误") from exc
         check(all(x["completed"] for x in receipt["writes"]), "成功回执仍有未完成写入")
 
 

@@ -300,11 +300,26 @@ class StatusTests(unittest.TestCase):
                     text += '- [ ] T002 active\n'
                     self.assertEqual([key for _, _, _, key in status.checkboxes(text)], ['T002'])
 
+    def test_empty_markers_respect_paragraphs_blank_lines_and_parent_items(self):
+        for prefix, indent in (('-\n\n', ''), ('Title\n-\n', ''), ('Text\n+\n', ''),
+                               ('Text\n*\n', ''), ('Text\n1.\n', ''), ('Text\n2)\n', ''),
+                               ('- [x] T001 done\n  -\n', '  '), ('- outer\n\n  -\n\n', '  ')):
+            text = (prefix + indent + '  ~~~md\n' + indent + '- [ ] T999 example\n'
+                    + indent + '  ~~~\n' + indent + '- [ ] T002 active\n')
+            with self.subTest(prefix=prefix):
+                expected = ['T001', 'T002'] if 'T001' in prefix else ['T002']
+                self.assertEqual([key for _, _, _, key in status.checkboxes(text)], expected)
+        for text in ('Paragraph\n2. ~~~md\n   - [ ] T002 active\n',
+                     '- - ~~~md\n    - [ ] T999 code\n    ~~~\n- [ ] T002 active\n',
+                     '- sibling\n-\n  ~~~md\n  - [ ] T999 code\n- [ ] T002 active\n'):
+            with self.subTest(text=text):
+                self.assertEqual([key for _, _, _, key in status.checkboxes(text)], ['T002'])
+
     def test_large_exponents_in_version_fields_produce_strict_partial_json(self):
         config = self.state / 'init-options.json'
         for field, key in (('sdlc_version', 'recorded_plugin_version'),
                            ('speckit_version', 'recorded_upstream_version')):
-            for value in ('1e309', '[-1e400]'):
+            for value in ('1e309', '[-1e400]', '1e-400', '[-1e-999999]', r'"\ud800"', r'{"x":"\udc80"}'):
                 config.write_text('{"' + field + '":' + value + ',"custom":[1e309]}')
                 before = snapshot(self.project)
                 for extra in ([], ['--compact']):
@@ -319,6 +334,11 @@ class StatusTests(unittest.TestCase):
                         self.assertEqual(report['tasks']['unchecked'], 1)
                         self.assertEqual(report['suggestions'], [])
                         self.assertEqual(snapshot(self.project), before)
+        config.write_text(r'{"sdlc_version":0e-400,"speckit_version":"\ud83d\ude00","other":1e-400}')
+        report = self.collect()
+        self.assertEqual(report['status'], 'ok')
+        self.assertEqual(report['initialization']['recorded_plugin_version'], 0.0)
+        self.assertEqual(report['initialization']['recorded_upstream_version'], '\U0001f600')
 
     def test_nested_and_unclosed_fences_are_not_tasks(self):
         for text in ('````md\n```\n- [ ] T001 nope\n```\n````\n','~~~\n- [ ] T001 nope'):

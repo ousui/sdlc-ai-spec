@@ -251,7 +251,7 @@ class DuplicateJSONKey(ValueError):
     """An object in a project record has ambiguous values for the same key."""
 
 
-def parse_json(content: str | bytes):
+def parse_json(content: str | bytes, *, parse_float=float):
     # Project JSON is UTF-8. Accept one leading BOM identically when reading
     # existing files, edit candidates and transaction snapshots.
     if isinstance(content, bytes):
@@ -269,7 +269,7 @@ def parse_json(content: str | bytes):
         # Reject non-JSON literals, not valid exponents such as 1e309.
         raise ValueError('Invalid JSON number: ' + value)
 
-    return json.loads(content, object_pairs_hook=unique, parse_constant=reject_constant)
+    return json.loads(content, object_pairs_hook=unique, parse_constant=reject_constant, parse_float=parse_float)
 
 
 def parse_object(content: str | bytes) -> dict:
@@ -552,13 +552,13 @@ def validate_state(context: dict, *, selection=True, knowledge_aliases=False) ->
             raise ValueError('Expected data file: ' + str(path))
     if selection and Path(context['FEATURE_JSON']).exists():
         selected = read_object(Path(context['FEATURE_JSON'])).get('feature_directory')
-        if not isinstance(selected, str) or not selected.strip():
+        if not isinstance(selected, str) or not selected:
             raise ValueError('Invalid feature_directory in current workspace selection')
 
 
 def feature_location(context: dict, value: str) -> str:
     """Map store addresses while preserving explicit path spelling for shell callers."""
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str) or not value:
         raise ValueError('Empty or invalid feature directory')
     path = Path(value)
     if path.is_absolute():
@@ -566,20 +566,20 @@ def feature_location(context: dict, value: str) -> str:
         if not same_path((root / '.sdlc').resolve(), state.resolve()):
             # An absolute code-project .sdlc address denotes the same effective
             # store as a relative one. Preserve the suffix used by shell labels.
-            for marker in re.finditer(r'(?<=/)\.sdlc(?=/|$)', value):
+            for marker in re.finditer(r'(?<=/)\.sdlc(?=/|\Z)', value):
                 prefix = Path(value[:marker.start()])
                 if same_path(prefix.resolve(), root):
                     if not prefix.is_dir():
                         raise ValueError('Logical store address has an unavailable project prefix')
                     return str(state) + value[marker.end():]
         return value
-    marker = re.match(r'((?:\./+)*)\.sdlc(?=/|$)', value)
+    marker = re.match(r'((?:\./+)*)\.sdlc(?=/|\Z)', value)
     if marker:
         state = Path(context['SDLC_DIR'])
         return str(state.parent) + '/' + marker[1] + state.name + value[marker.end():]
     root, state = Path(context['PROJECT_ROOT']), Path(context['SDLC_DIR'])
     if not same_path((root / '.sdlc').resolve(), state.resolve()):
-        for marker in re.finditer(r'(?<=/)\.sdlc(?=/|$)', value):
+        for marker in re.finditer(r'(?<=/)\.sdlc(?=/|\Z)', value):
             prefix = root / value[:marker.start()]
             if same_path(prefix.resolve(), root):
                 if not prefix.is_dir():

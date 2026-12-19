@@ -484,6 +484,28 @@ class CutContractTests(unittest.TestCase):
         self.assertEqual((op / "receipt.json").read_bytes(), receipt)
         self.assertEqual(invoke("apply", "--operation", op, "--expected-plan-sha", sha)[1]["status"], "applied")
 
+    def test_unrelated_moved_source_does_not_block_preview_or_resume(self):
+        op = self.make_feature()
+        sha = self._validated_sha(op)
+        base = self.project / ".sdlc/specs"
+        other = base / "005-other"
+        write(other / "spec.md", "Other\n")
+        args = ("inspect", "--project", self.project, "--kind", "feature")
+        self.assertEqual(invoke(*args, "--source", ".sdlc/specs/005-other",
+                                "--workspace", ".sdlc/cuts/other")[0], 0)
+        other.rename(base / "005-moved")
+        other.symlink_to("005-moved", target_is_directory=True)
+        source = "002-DEMO" if (base / "002-DEMO").exists() else "002-demo"
+        current = (*args, "--source", ".sdlc/specs/" + source, "--workspace", ".sdlc/cuts/cut-demo")
+        self.assertEqual(invoke(*current)[1]["status"], "existing_preview")
+        self.assertEqual(self._validated_sha(op), sha)
+        with patch.object(CUT, "publish_notice", side_effect=OSError("before notice")):
+            self.assertEqual(CUT.apply(SimpleNamespace(operation=str(op), expected_plan_sha=sha))[1], 4)
+        self.assertEqual(invoke(*current)[1]["status"], "resume_required")
+        self.assertEqual(invoke("apply", "--operation", op, "--expected-plan-sha", sha)[1]["status"], "applied")
+        self.assertTrue(other.is_symlink())
+        self.assertEqual((other / "spec.md").read_text(), "Other\n")
+
     def test_import_preserves_directory_and_notice_spelling(self):
         import store_changes
         op, other = self._publish_and_link()
@@ -531,6 +553,47 @@ class CutContractTests(unittest.TestCase):
                 self.assertFalse((base / "003-a").exists())
         if not alias:
             self.assertFalse((base / "003-a").samefile(base / "003-A"))
+
+    def test_targets_with_new_unicode_case_pair_do_not_partially_publish(self):
+        op = self.make_feature()
+        base = self.project / ".sdlc/specs"
+        record = self._record(op)
+        # Cyrillic Tje was assigned in Unicode 16, after Python 3.12's tables.
+        for target, letter in zip(record["targets"], ("\u1c89", "\u1c8a")):
+            target["directory"] = ".sdlc/specs/003-" + letter
+        self._save(op, record)
+        sha = CUT.plan_manifest(op)[0]
+        code, result = invoke("validate", "--operation", op)
+        apply_code, applied = invoke("apply", "--operation", op, "--expected-plan-sha", sha)
+        if (base / "002-DEMO").exists():
+            self.assertEqual((code, apply_code), (3, 3), (result, applied))
+            self.assertFalse((op / "receipt.json").exists())
+            self.assertEqual(os.listdir(base), ["002-demo"])
+        else:
+            self.assertEqual((code, apply_code), (0, 0), (result, applied))
+            self.assertFalse((base / "003-\u1c89").samefile(base / "003-\u1c8a"))
+
+    def test_malformed_receipt_cannot_resume_or_claim_completion(self):
+        op = self.make_feature()
+        sha = self._validated_sha(op)
+        path = op / "receipt.json"
+        args = ("apply", "--operation", op, "--expected-plan-sha", sha)
+        with patch.object(CUT, "publish_notice", side_effect=OSError("before notice")):
+            self.assertEqual(CUT.apply(SimpleNamespace(operation=str(op), expected_plan_sha=sha))[1], 4)
+        partial = path.read_bytes()
+        path.write_bytes(CUT.json_data(dict(json.loads(partial), format_version=True)))
+        before = path.read_bytes()
+        self.assertNotEqual(invoke(*args)[0], 0)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse((self.project / ".sdlc/specs/002-demo/cut.md").exists())
+        path.write_bytes(partial)
+        self.assertEqual(invoke(*args)[1]["status"], "applied")
+        completed = json.loads(path.read_text())
+        for stamp in ("pending", "2026-02-31T00:00:00Z", "2026-02-01T00:00:00"):
+            path.write_bytes(CUT.json_data(dict(completed, applied_at=stamp)))
+            before = path.read_bytes()
+            self.assertEqual(invoke(*args)[0], 3)
+            self.assertEqual(path.read_bytes(), before)
 
     def test_empty_receipt_is_never_replaced(self):
         op = self.make_feature()

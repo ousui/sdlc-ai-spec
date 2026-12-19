@@ -96,6 +96,8 @@ class TaskProposalTests(unittest.TestCase):
     def test_real_append_and_mark_do_not_reuse_ids_or_edit_code_after_a_break(self):
         for middle in ('- - -\n\n  ~~~md\nsample\n  ~~~\n',
                        '- - -\n\n  ~~~md\n- [ ] T999 code\n  ~~~\n',
+                       '-\n\n  ~~~md\nsample\n  ~~~\n',
+                       'Title\n-\n  ~~~md\n- [ ] T999 code\n  ~~~\n',
                        '-\n  ~~~md\n  - [ ] T999 code\n'):
             with self.subTest(middle=middle):
                 text = ('## Phase 1: Setup\n- [x] T001 done\n\n' + middle

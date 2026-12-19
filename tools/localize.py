@@ -13,6 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from markdown_it import MarkdownIt
 from render import ROOT, COMMANDS, HOSTS, render_source, relocate_body, binding_parts, stage_binding
 from naming import invocation, product_prose
 
@@ -500,9 +501,13 @@ def presentation_contract(text: str) -> dict:
     source review. The exact source and translated bytes are still hash-bound.
     """
     contract = machine_contract(text)
-    # Template labels can be translated. Preserve inline link destinations
-    # in source order, including relative directory components and fragments.
-    contract['link_targets'] = tuple(re.findall(r'\]\(([^)\r\n]*)\)', text))
+    # Check actual links, including multiline destinations and parentheses.
+    # Images, escaped brackets and code spans must not stand in for a link.
+    contract['link_targets'] = tuple(
+        (child.type, child.attrGet('href' if child.type == 'link_open' else 'src'))
+        for block in MarkdownIt('commonmark').parse(text) if block.type == 'inline'
+        for child in block.children or () if child.type in ('link_open', 'image')
+    )
     return contract
 
 

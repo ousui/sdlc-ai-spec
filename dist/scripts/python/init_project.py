@@ -306,7 +306,7 @@ def initialize(plugin: Path, project: Path, numbering: str | None = None,
                 'sdlc_layout': LAYOUT, 'sdlc_version': provenance['port_version']}
     if feature_json.exists():
         feature = read_json(feature_json).get('feature_directory')
-        if not isinstance(feature, str) or not feature.strip():
+        if not isinstance(feature, str) or not feature:
             raise ValueError('Existing feature.json needs a nonempty feature_directory; it was preserved')
         if binding is not None:
             from sdlc_store import feature_path

@@ -179,6 +179,26 @@ class RefineChangesTests(unittest.TestCase):
         self.f.apply(self.tasks('- [x] T049 Keep valid work\n- [x] T051 New gap\n'))
         self.assertEqual(self.numbering()['next_id'], 'T052')
 
+    def test_full_edit_rejects_new_low_or_duplicate_numbers_but_allows_legacy_repair(self):
+        tasks = self.feature / 'tasks.md'
+        ledger = self.feature / '.task-ids.json'
+        original = '- [x] T001 done\n- [ ] T042 active\n'
+        tasks.write_text(original)
+        for history in (None, 1, 50):
+            if history is not None:
+                ledger.write_text(json.dumps({'schema': 1, 'high_water': history}))
+            for extra in ('T002', 'T042', 'T0001', 'T051 extra\n- [x] T0051'):
+                with self.subTest(history=history, extra=extra):
+                    plan = self.tasks(original + '- [ ] ' + extra + ' new\n')
+                    self.f.apply(plan, ok=False)
+                    self.assertEqual(tasks.read_text(), original)
+                    self.assertEqual(json.loads(ledger.read_text())['high_water'] if ledger.exists() else None, history)
+        legacy = original + '- [ ] T0042 legacy duplicate\n'
+        tasks.write_text(legacy)
+        self.f.apply(self.tasks(legacy.replace('active', 'revised')))
+        self.f.apply(self.tasks(original + '- [ ] T051 replacement\n'))
+        self.assertEqual(self.numbering()['next_id'], 'T052')
+
     def test_nested_task_alias_retires_id_with_the_real_tasks_file(self):
         tasks = self.feature/'tasks.md'
         tasks.write_text('- [x] T049 Valid\n- [ ] T050 Retired\n')

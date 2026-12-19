@@ -252,6 +252,11 @@ class DuplicateJSONKey(ValueError):
 
 
 def parse_json(content: str | bytes):
+    # Project JSON is UTF-8. Accept one leading BOM identically when reading
+    # existing files, edit candidates and transaction snapshots.
+    if isinstance(content, bytes):
+        content = content.decode('utf-8-sig')
+
     def unique(items):
         result = {}
         for key, value in items:
@@ -276,7 +281,7 @@ def parse_object(content: str | bytes) -> dict:
 
 def read_object(path: Path) -> dict:
     safe(path)
-    return parse_object(path.read_text(encoding='utf-8'))
+    return parse_object(path.read_bytes())
 
 
 def json_bytes(data: dict) -> bytes:
@@ -1160,7 +1165,7 @@ def main() -> int:
                     if not path.exists():
                         return False
                     try:
-                        previous = parse_object(path.read_text(encoding='utf-8'))
+                        previous = parse_object(path.read_bytes())
                     except ValueError:
                         # An explicit selection replaces unreadable selection content,
                         # just as the upstream persistence helper does.

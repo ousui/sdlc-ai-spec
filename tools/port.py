@@ -89,21 +89,21 @@ _sdlc_{resolver}() {{
         text = text.replace('[[ -f "$repo_root/.sdlc/feature.json" ]]',
                             '[[ -f "$(_sdlc_feature_json "$repo_root")" ]]')
         text = replace_once(text, '[[ "$feature_dir" != /* ]] && feature_dir="$repo_root/$feature_dir"',
-                            'feature_dir=$(_sdlc_feature_path "$repo_root" "$feature_dir") || return 1', count=2)
+                            '_sdlc_feature_field feature_dir "$repo_root" "$feature_dir" FEATURE_DIR || return 1', count=2)
         text = replace_once(text, 'mkdir -p "$repo_root/.sdlc"', 'mkdir -p "$(dirname -- "$fj")"')
     if name == 'common.sh':
         text = function(text, '_persist_feature_json', '''_persist_feature_json() {
     local repo_root="$1"
     local feature_dir_value="$2"
     _sdlc_validate_paths "$repo_root" "$feature_dir_value" || return 1
-    feature_dir_value=$(_sdlc_store feature --project "$repo_root" --value "$feature_dir_value" --field FEATURE_VALUE) || return 1
+    _sdlc_feature_field feature_dir_value "$repo_root" "$feature_dir_value" FEATURE_VALUE || return 1
     # Preserve upstream parser fallback and unchanged-selection no-op semantics.
     local current_val
     current_val=$(read_feature_json_feature_directory "$repo_root") || return 1
     if [[ "$current_val" == "$feature_dir_value" ]]; then
         return 0
     fi
-    _sdlc_store feature --project "$repo_root" --value "$feature_dir_value" --persist >/dev/null
+    _sdlc_store feature --project "$repo_root" --value="$feature_dir_value" --persist >/dev/null
 }''')
     if '$repo_root/.sdlc' in text or '$REPO_ROOT/.sdlc' in text:
         raise ValueError('Unmapped project state path in ' + name)

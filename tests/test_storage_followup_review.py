@@ -87,6 +87,79 @@ class EditInventoryTests(unittest.TestCase):
         initializer.initialize(storage.PACKAGE, self.project)
         self.assertIn(valid[1:-1], config.read_text())
 
+    def test_validate_exact_options_snapshot_and_reject_older_invalid_transactions(self):
+        changes = storage.changes
+        config = self.state / 'init-options.json'
+        name = 'specs/001-one/spec.md'
+        original = changes.validate_state
+        for token in ('NaN', 'Infinity', '-Infinity'):
+            invalid = '{"custom":[{"data":' + token + '}]}'
+            def switch_after_validation(*args, **kwargs):
+                original(*args, **kwargs)
+                config.write_text(invalid)
+
+            config.write_text('{}')
+            with mock.patch.object(changes, 'validate_state', side_effect=switch_after_validation):
+                with self.assertRaisesRegex(ValueError, 'Invalid JSON number'):
+                    changes.prepare(self.project, 'edit', [], [], [name])
+            self.assertEqual(config.read_text(), invalid)
+            self.assertEqual((self.state / name).read_text(), 'before')
+
+            # Reproduce a pre-upgrade prepare which accepted these bytes.
+            # The real locked apply must reject it without changing its manifest.
+            with mock.patch.object(changes, 'validate_state'), mock.patch.object(changes, 'validate_edit_options'):
+                plan = changes.prepare(self.project, 'edit', [], [], [name])
+            folder = Path(plan['transaction'])
+            Path(plan['proposal']).write_text(json.dumps({name: {'action': 'replace', 'text': 'edited'}}))
+            before = snapshot(self.state)
+            with self.assertRaisesRegex(ValueError, 'Invalid JSON number'):
+                changes.apply(self.project, folder)
+            self.assertEqual(snapshot(self.state), before)
+            self.assertEqual(json.loads((folder / 'manifest.json').read_text())['status'], 'prepared')
+
+    def test_interrupted_edit_recovery_can_restore_files_with_invalid_options(self):
+        changes = storage.changes
+        config = self.state / 'init-options.json'
+        config.write_text('{}')
+        names = ['specs/001-one/spec.md', 'specs/001-one/plan.md']
+        plan = changes.prepare(self.project, 'edit', [], [], names)
+        folder = Path(plan['transaction'])
+        Path(plan['proposal']).write_text(json.dumps({n: {'action': 'replace', 'text': 'new'} for n in names}))
+        publish = changes.publish_data
+        def interrupt(path, data, expected):
+            if path.name == 'plan.md':
+                config.write_text('{"custom":[NaN]}')
+                raise OSError('stop')
+            return publish(path, data, expected)
+        with mock.patch.object(changes, 'publish_data', side_effect=interrupt), \
+                mock.patch.object(changes, 'rollback', side_effect=OSError('crash')):
+            with self.assertRaises(OSError):
+                changes.apply(self.project, folder)
+        self.assertEqual((self.state / names[0]).read_text(), 'new')
+        self.assertEqual(changes.recover(self.project, folder)['status'], 'recovered')
+        self.assertEqual((self.state / names[0]).read_text(), 'before')
+        self.assertEqual(config.read_text(), '{"custom":[NaN]}')
+
+    def test_utf8_bom_options_round_trip_across_edit_status_and_init(self):
+        from project_status import collect_status
+        name = 'init-options.json'
+        config = self.state / name
+        config.write_text('{}')
+        for text in ('\ufeff{}', '\ufeff{"custom":[1e309,"NaN"]}'):
+            plan = storage.changes.prepare(self.project, 'edit', [], [], [name])
+            Path(plan['proposal']).write_text(json.dumps({name: {'action': 'replace', 'text': text}}))
+            storage.changes.apply(self.project, Path(plan['transaction']))
+            self.assertEqual(config.read_bytes(), text.encode())
+            report = collect_status(storage.PACKAGE, project=str(self.project), feature=str(self.feature), environ={})
+            self.assertEqual(report['initialization']['file']['state'], 'present')
+            initializer.initialize(storage.PACKAGE, self.project)
+            self.assertTrue(config.read_bytes().startswith(b'\xef\xbb\xbf{'))
+            self.assertIn(text[2:-1], config.read_text())
+            storage.changes.prepare(self.project, 'edit', [], [], ['specs/001-one/spec.md'])
+            self.assertEqual(storage.store.read_object(config)['script'], 'sh')
+        with self.assertRaises(ValueError):
+            storage.store.parse_object(b'\xef\xbb\xbf{"nested":[NaN]}')
+
     def test_history_enumeration_budget_per_edit(self):
         # Count only visits to the pre-existing transaction directories. Other
         # filesystem probes vary with OS and volume lookup rules.

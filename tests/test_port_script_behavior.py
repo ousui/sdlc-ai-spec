@@ -478,9 +478,9 @@ class PortScriptBehaviorTests(unittest.TestCase):
         def broken(name, text):
             result = original(name, text)
             if name == 'common.sh':
-                anchor = '    _sdlc_store feature --project "$repo_root" --value "$feature_dir_value" --persist >/dev/null'
+                anchor = '    _sdlc_store feature --project "$repo_root" --value="$feature_dir_value" --persist >/dev/null'
                 self.assertEqual(result.count(anchor), 1)
-                result = result.replace(anchor, '    _sdlc_store feature --project "$repo_root" --value ".sdlc/specs/wrong" --persist >/dev/null')
+                result = result.replace(anchor, '    _sdlc_store feature --project "$repo_root" --value=".sdlc/specs/wrong" --persist >/dev/null')
             return result
 
         for operation in ('prerequisites', 'create'):

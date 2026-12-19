@@ -195,6 +195,24 @@ def _visible_comment_text(line: str, in_comment: bool) -> tuple:
     return ''.join(visible), in_comment
 
 
+def _list_content(line: str) -> int | None:
+    # A thematic break takes precedence over a bullet even with spaces.
+    if re.fullmatch(r' *(?:-(?: *-){2,}|\*(?: *\*){2,}) *', line):
+        return None
+    marker = re.match(r'^ *(?:[-+*]|\d+[.)])(?:( {1,4})(?=\S)| *$)', line)
+    if not marker:
+        return None
+    # An empty item has one implicit space after its marker.
+    return marker.end() if marker[1] else len(line.rstrip(' ')) + 1
+
+
+def _opening_fence(line: str, base: int):
+    opening = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line[base:])
+    if opening and not (opening[1][0] == '`' and '`' in opening[2]):
+        return opening[1][0], len(opening[1]), base
+    return None
+
+
 def meaningful_lines(text: str):
     """Read Markdown in block order; do not infer examples from business-title words.
 
@@ -222,6 +240,7 @@ def meaningful_lines(text: str):
             if close:
                 fence = None
             continue
+        item = None
         if not comment and line.strip():
             while list_indents and indent < list_indents[-1]:
                 list_indents.pop()
@@ -229,19 +248,25 @@ def meaningful_lines(text: str):
             # HTML-looking text in an indented code block is also literal.
             if indent - base >= 4:
                 continue
-            opening = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line[base:])
-            if opening and not (opening[1][0] == '`' and '`' in opening[2]):
-                fence = (opening[1][0], len(opening[1]), base)
+            item = _list_content(line)
+            fence = _opening_fence(line, item if item is not None else base)
+            if fence:
+                if item is not None:
+                    list_indents.append(item)
                 continue
         else:
             base = list_indents[-1] if list_indents else 0
+        raw_line = line
         line, comment = _visible_comment_text(line, comment)
         if not line.strip():
             continue
-        # Fences can occur at document level or relative to list content.
-        opening = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line[base:])
-        if opening and not (opening[1][0] == '`' and '`' in opening[2]):
-            fence = (opening[1][0], len(opening[1]), base)
+        # A closing HTML comment may reveal a marker or fence.
+        if line != raw_line:
+            item = _list_content(line)
+            fence = _opening_fence(line, item if item is not None else base)
+        if item is not None:
+            list_indents.append(item)
+        if fence:
             continue
         heading = re.match(r'^ {0,3}(#{1,6})\s+(.+)', line)
         if heading:
@@ -252,9 +277,6 @@ def meaningful_lines(text: str):
             # A nested example cannot shorten its enclosing example section.
             if example_level is None and example_title.fullmatch(title):
                 example_level = level
-        marker = re.match(r'^( *)(?:[-+*]|\d+[.)])( {1,4})(?=\S)', line)
-        if marker:
-            list_indents.append(marker.end())
         if example_level is None:
             yield number, line
 
@@ -353,6 +375,16 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
         if info.get('truncated'):
             warn('directory_truncated', info)
 
+    def check_reported_fields(fields: dict, info: dict, *keys: str):
+        # A valid JSON exponent can overflow a Python float. Only the
+        # affected display field is unknown; never serialize it as Infinity.
+        for key in keys:
+            try:
+                json.dumps(fields[key], allow_nan=False)
+            except (ValueError, RecursionError):
+                warn('unrepresentable_' + key, info)
+                fields[key] = None
+
     try:
         upstream_info, upstream = reader.object(reader.plugin / 'UPSTREAM.json', resource=True)
         build_info, build = reader.object(reader.plugin / 'BUILD.json', resource=True)
@@ -361,6 +393,8 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
         report['plugin'] = {'root': str(reader.plugin), 'version': (upstream or {}).get('port_version'),
             'upstream_version': (upstream or {}).get('version'), 'upstream_sha': (upstream or {}).get('commit'),
             'build_id': (build or {}).get('build_id')}
+        check_reported_fields(report['plugin'], upstream_info, 'version', 'upstream_version', 'upstream_sha')
+        check_reported_fields(report['plugin'], build_info, 'build_id')
         project_source = 'argument' if project is not None else 'SDLC_INIT_DIR' if env.get('SDLC_INIT_DIR') else 'cwd_search'
         binding = resolve_store(project, plugin=reader.plugin, missing=True, cwd=cwd, env=env, observe=True)
         root = Path(binding['PROJECT_ROOT'])
@@ -399,6 +433,7 @@ def collect_status(plugin: Path, *, project: str | None = None, feature: str | N
             'recorded_plugin_version': (options or {}).get('sdlc_version'),
             'recorded_upstream_version': (options or {}).get('speckit_version'),
             'meaning': 'historical_record_not_current_plugin_version'}
+        check_reported_fields(report['initialization'], options_info, 'recorded_plugin_version', 'recorded_upstream_version')
         constitution_path = state / 'memory/constitution.md'
         constitution, constitution_bytes = reader.raw(constitution_path)
         text = None
@@ -602,7 +637,7 @@ def main() -> int:
                             feature=args.feature, list_features=args.list_features, limit=args.limit)
     if args.json:
         formatting = {'separators': (',', ':')} if args.compact else {'indent': 2}
-        print(json.dumps(report, ensure_ascii=False, **formatting))
+        print(json.dumps(report, ensure_ascii=False, allow_nan=False, **formatting))
     else:
         print(markdown(report), end='')
     return 1 if report['status'] in ('error', 'partial') else 0

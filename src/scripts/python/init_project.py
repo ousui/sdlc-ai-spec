@@ -8,6 +8,7 @@ initializations are completed. This is not an upstream/legacy data migrator.
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
 import json
 import os
@@ -41,9 +42,8 @@ def display_path(path: Path, project: Path) -> str:
 
 
 def read_json(path: Path, original: bytes | None = None) -> dict:
-    text = (path.read_bytes() if original is None else original).decode('utf-8')
     try:
-        return parse_object(text)
+        return parse_object(path.read_bytes() if original is None else original)
     except ValueError as error:
         raise ValueError(f'{path.name}: {error}') from error
 
@@ -55,7 +55,7 @@ def complete_options(original: bytes | None, options: dict, defaults: dict) -> b
         return original
     encoded = (json.dumps(additions, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode()
     if not options:
-        return encoded
+        return codecs.BOM_UTF8 + encoded if original and original.startswith(codecs.BOM_UTF8) else encoded
     # Both objects are known to be nonempty. Keep existing members verbatim,
     # including nested decimal/exponent literals that cannot round-trip as floats.
     return original.rstrip()[:-1].rstrip() + b',' + encoded[1:]

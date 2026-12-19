@@ -21,8 +21,12 @@ _sdlc_feature_json() {
     _sdlc_store resolve --project "$1" --field FEATURE_JSON
 }
 
-_sdlc_feature_path() {
-    _sdlc_store feature --project "$1" --value "$2" --field FEATURE_DIR
+_sdlc_feature_field() {
+    # Bash command substitution strips all trailing LFs. Preserve the path
+    # verbatim and remove only the field printer's newline and our sentinel.
+    local output
+    output=$(_sdlc_store feature --project "$2" --value="$3" --field "$4" && printf .) || return 1
+    printf -v "$1" '%s' "${output%$'\n.'}"
 }
 
 _sdlc_validate_paths() {
@@ -33,7 +37,7 @@ _sdlc_validate_paths() {
         return 1
     }
     if [[ $# -gt 1 ]]; then
-        python3 -I -B "$root/scripts/python/path_guard.py" --plugin-root "$root" --project-root "$1" --feature "$2"
+        python3 -I -B "$root/scripts/python/path_guard.py" --plugin-root "$root" --project-root "$1" --feature="$2"
     else
         python3 -I -B "$root/scripts/python/path_guard.py" --plugin-root "$root" --project-root "$1"
     fi

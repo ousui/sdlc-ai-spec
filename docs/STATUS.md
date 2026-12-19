@@ -65,6 +65,7 @@ python3 -I -B "$SDLC_PLUGIN_ROOT/scripts/python/project_status.py" --project "$P
 
 任务仅统计 Markdown 列表复选框中带 T、至少三位数字和任务说明的行，勾选支持空格、
 x、X。忽略 fenced/indented code、HTML 注释和标为 Examples/示例的章节。
+分隔线不创建列表层级。代码围栏可在列表标记同行或空列表项后开始，退出所属项后恢复扫描。
 数字只表示识别到的行，不是项目总工作量；重复编号、未知格式和零任务不能
 显示为可靠完成度。默认列五项未勾选任务及文件行号。清单按文件独立统计。
 任务编号按数值比较。比如 `T001` 和 `T0001` 同时出现时，`duplicate_ids` 保留
@@ -102,6 +103,8 @@ null，不是零。reliable 只描述已识别格式，不表示实现正确。
 
 参数错误由 argparse 报告，退出码 2。partial/error 仍有 JSON，Skill 应说明诊断，
 不靠修改文件或换另一个项目来消除错误。
+合法指数超出可表示范围时，受影响的版本展示字段为 `null`，附带 `unrepresentable_*` 诊断，
+状态为 `partial`。正常数值版本和字符串保持原值，未展示的自定义配置不影响输出。
 只读 Git 工作区查询超时时同样返回 error 和结构化诊断，不输出 traceback 或改查其他项目。
 存在 `.git` 标记但 Git 缺失或身份查询失败时也返回 error，不能按独立非 Git 项目报告绑定。
 

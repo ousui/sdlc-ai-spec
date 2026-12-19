@@ -452,6 +452,12 @@ def edit_snapshot(context: dict, target: Path, bindings: dict) -> dict:
     return result
 
 
+def validate_edit_options(snapshot: dict) -> None:
+    """Validate the bytes actually bound to this edit, including pre-upgrade proposals."""
+    if 'init-options.json' in snapshot:
+        validate_options(parse_object(base64.b64decode(snapshot['init-options.json'], validate=True)))
+
+
 def transaction_snapshot(context: dict, target: Path, manifest: dict) -> dict:
     if manifest.get('edit_bindings') is not None:
         return edit_snapshot(context, target, manifest['edit_bindings'])
@@ -500,6 +506,8 @@ def prepare(project: Path, kind: str, sources: list[Path], features: list[str], 
         for name in paths:
             document_path(context, Path(bindings[name]['path']), allowed_control=target / name)
     before = edit_snapshot(context, target, bindings) if bindings is not None else optional_snapshot(target, watch_paths)
+    if kind == 'edit':
+        validate_edit_options(before)
     originals = {str(p): source_snapshot(p) for p in sources}
     if any(not any(n.startswith('specs/' + f + '/') for files in originals.values() for n in files) for f in features):
         raise ValueError('Selected requirement is absent from sources')
@@ -644,7 +652,7 @@ def planned_bytes(context: dict, manifest: dict, proposal: dict) -> dict:
         previous = base64.b64decode(old) if old is not None else None
         current = base64.b64decode(output[name]) if output[name] is not None else None
         record = base64.b64decode(saved) if saved is not None else None
-        revised = task_ids.transition(previous, current, record)
+        revised = task_ids.transition(previous, current, record, edit=manifest['kind'] == 'edit')
         if revised is None:
             continue
         if history in proposal:
@@ -770,8 +778,11 @@ def apply(project: Path, folder: Path) -> dict:
             context, current, locked_target = load_transaction(project, folder)
             if locked_target != target or current != manifest:
                 raise ValueError('Transaction changed during source inspection')
-        if transaction_snapshot(context, target, manifest) != manifest['before']:
+        current_snapshot = transaction_snapshot(context, target, manifest)
+        if current_snapshot != manifest['before']:
             raise ValueError('Target changed; prepare and review again')
+        if manifest['kind'] == 'edit':
+            validate_edit_options(current_snapshot)
         output = planned_bytes(context, manifest, proposal)
         if read_object(folder / 'proposal.json') != proposal:
             raise ValueError('Proposal changed; review again')

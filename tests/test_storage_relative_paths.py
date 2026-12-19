@@ -58,6 +58,32 @@ class RelativeStorePathTests(unittest.TestCase):
                     status = self.runpy('project_status.py', project=self.a)
                     self.assertEqual(Path(status['selection']['resolved_path']), feature)
 
+    def test_explicit_paths_preserve_trailing_lfs_and_leading_dashes(self):
+        own = Path(self.binding(self.a)['FEATURE_JSON'])
+        for value in ('-draft/001-feature', 'docs/002-one\n', 'docs/003-two\n\n'):
+            with self.subTest(value=value):
+                feature = self.a / value
+                feature.mkdir(parents=True)
+                (feature / 'spec.md').write_text('Selected\n')
+                other = self.a / value.rstrip('\n')
+                if other != feature:
+                    other.mkdir()
+                    (other / 'spec.md').write_text('Unselected\n')
+                paths = self.shell('project-paths.sh', value)
+                self.assertEqual(paths['FEATURE_DIR'], str(feature))
+                plan = self.shell('setup-plan.sh', value)
+                self.assertEqual(plan['IMPL_PLAN'], str(feature / 'plan.md'))
+                self.assertTrue((feature / 'plan.md').is_file())
+                self.assertEqual(json.loads(own.read_text())['feature_directory'], value)
+                if other != feature:
+                    self.assertEqual(fixture.files(other), {'spec.md': b'Unselected\n'})
+                else:
+                    saved = self.shell('check-prerequisites.sh', None, '--paths-only')
+                    self.assertEqual(saved['FEATURE_DIR'], str(feature))
+                before = own.read_bytes(), own.stat().st_mtime_ns
+                self.shell('setup-plan.sh', str(feature), no_persist=True)
+                self.assertEqual((own.read_bytes(), own.stat().st_mtime_ns), before)
+
     def test_shared_equivalent_relative_paths_preserve_store_and_noop_selection(self):
         self.check_shared_spellings()
 

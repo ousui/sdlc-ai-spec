@@ -281,6 +281,45 @@ class StatusTests(unittest.TestCase):
         self.assertEqual((r['total'],r['checked'],r['unchecked']),(3,2,1))
         self.assertEqual(r['pending'][0]['line'],16)
 
+    def test_thematic_breaks_and_list_marker_fences_have_distinct_indentation(self):
+        for marker in ('- - -', '* * *', '---', '-  --', '  -  --', '_ _ _'):
+            text = ('- [x] T001 done\n\n' + marker + '\n\n  ~~~md\n- [ ] T999 code\n  ~~~\n'
+                    '- [ ] T002 active\n  ~~~sh\n  echo active\n  ~~~\n')
+            with self.subTest(marker=marker):
+                # A break indented into T001 keeps the original list context.
+                # Only in that case line 6 is an actual sibling outside its fence.
+                sibling = [(6, 'T999')] if marker.startswith('  ') else []
+                self.assertEqual([(n, key) for n, _, _, key in status.checkboxes(text)],
+                                 [(1, 'T001'), *sibling, (8, 'T002')])
+        for marker, pad in (('-', '  '), ('- ~~~md', '  '), ('1. ~~~md', '   '), ('12)', '    ')):
+            opening = marker if '~' in marker else marker + '\n' + pad + '~~~md'
+            for close in (True, False):
+                with self.subTest(marker=marker, close=close):
+                    text = opening + '\n' + pad + '- [ ] T999 code\n'
+                    text += pad + '~~~\n' + pad if close else ''
+                    text += '- [ ] T002 active\n'
+                    self.assertEqual([key for _, _, _, key in status.checkboxes(text)], ['T002'])
+
+    def test_large_exponents_in_version_fields_produce_strict_partial_json(self):
+        config = self.state / 'init-options.json'
+        for field, key in (('sdlc_version', 'recorded_plugin_version'),
+                           ('speckit_version', 'recorded_upstream_version')):
+            for value in ('1e309', '[-1e400]'):
+                config.write_text('{"' + field + '":' + value + ',"custom":[1e309]}')
+                before = snapshot(self.project)
+                for extra in ([], ['--compact']):
+                    with self.subTest(field=field, value=value, extra=extra):
+                        proc = subprocess.run([sys.executable, '-I', '-B', str(SCRIPT), '--json', *extra],
+                                              cwd=self.project, capture_output=True, text=True, timeout=15)
+                        self.assertEqual(proc.returncode, 1, proc.stderr)
+                        report = json.loads(proc.stdout, parse_constant=self.fail)
+                        self.assertEqual(report['status'], 'partial')
+                        self.assertIsNone(report['initialization'][key])
+                        self.assertIn('unrepresentable_' + key, [w['code'] for w in report['warnings']])
+                        self.assertEqual(report['tasks']['unchecked'], 1)
+                        self.assertEqual(report['suggestions'], [])
+                        self.assertEqual(snapshot(self.project), before)
+
     def test_nested_and_unclosed_fences_are_not_tasks(self):
         for text in ('````md\n```\n- [ ] T001 nope\n```\n````\n','~~~\n- [ ] T001 nope'):
             self.assertEqual(status.checkbox_counts(text,tasks=True)['total'],0)

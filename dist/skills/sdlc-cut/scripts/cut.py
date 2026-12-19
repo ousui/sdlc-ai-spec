@@ -20,7 +20,7 @@ from typing import Any, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts/python"))
 from project_status import checkboxes
-from sdlc_store import resolve as resolve_store, write_lock
+from sdlc_store import resolve as resolve_store, same_path, write_lock
 
 
 TOP = {"format_version", "operation_id", "project", "kind", "source", "source_files",
@@ -77,6 +77,17 @@ def write_new(path: Path, data: bytes) -> None:
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
+
+
+def read_receipt(path: Path) -> dict[str, Any] | None:
+    # Only an absent directory entry means publication has not started.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    receipt = load_json(path)
+    check(receipt, f"已有 CUT 回执为空，须核对原操作：{path}")
+    return receipt
 
 
 def save_receipt(path: Path, obj: dict[str, Any]) -> None:
@@ -139,7 +150,11 @@ def operation_path(raw: str) -> Path:
 
 
 def disjoint(a: Path, b: Path, label: str) -> None:
-    check(a != b and a not in b.parents and b not in a.parents, f"{label} 相互包含或重合：{a} / {b}")
+    # Compare the two prefixes at the shallower depth. The destination can
+    # still be missing, so use the lookup rules of its existing parent.
+    depth = min(len(a.parts), len(b.parts))
+    check(not same_path(Path(*a.parts[:depth]), Path(*b.parts[:depth])),
+          f"{label} 相互包含或重合：{a} / {b}")
 
 
 def scope(project: Path, kind: str, operation: Path) -> Path:
@@ -374,10 +389,15 @@ def initial_record(project: Path, kind: str, operation: Path, source: dict[str, 
             "content_review": {"completed": False, "summary": "", "limitations": ["待 Agent 复核"]}}
 
 
-def existing_feature_ops(project: Path, source_rel: str) -> list[tuple[Path, dict[str, Any], Any]]:
+def existing_feature_ops(project: Path, source_rel: str, *,
+                         lookup_project: Path | None = None) -> list[tuple[Path, dict[str, Any], Any]]:
     root = project / ".sdlc" / "cuts"
     if not root.exists():
         return []
+    # Imported names are preserved on the destination volume. Resolve both
+    # spellings there, without changing the original record or its digest.
+    lookup = lookup_project or project
+    source = within(lookup, source_rel, "source.directory")
     matches = []
     for child in sorted(root.iterdir()):
         if child.name == ".apply.lock":
@@ -387,13 +407,18 @@ def existing_feature_ops(project: Path, source_rel: str) -> list[tuple[Path, dic
         record = load_json(child / "cut.json")
         check(record.get("project") == str(project) and record.get("kind") == "feature" and
               record.get("operation_id") == child.name, f"CUT 操作身份冲突：{child}")
-        receipt = load_json(child / "receipt.json") if (child / "receipt.json").exists() else None
+        directory = record["source"].get("directory") if isinstance(record.get("source"), dict) else None
+        if not directory:
+            continue
+        recorded = within(lookup, directory, "source.directory")
+        if recorded != source and not (recorded.is_dir() and recorded.samefile(source)):
+            continue
+        receipt = read_receipt(child / "receipt.json")
         # Preserve legacy drafts that could never pass schema(). A receipt,
         # even a partial one, always requires the original operation.
         if receipt is None and not KEY.fullmatch(child.name):
             continue
-        if isinstance(record.get("source"), dict) and record["source"].get("directory") == source_rel:
-            matches.append((child, record, receipt))
+        matches.append((child, record, receipt))
     return matches
 
 
@@ -417,7 +442,7 @@ def imported_operation(project: Path, source: Path) -> dict[str, Any] | None:
     original = Path(authority).parent
     check(original != project, error)
     no_links(original, original / ".sdlc/cuts")
-    matches = existing_feature_ops(original, source.relative_to(project).as_posix())
+    matches = existing_feature_ops(original, source.relative_to(project).as_posix(), lookup_project=project)
     check(len(matches) == 1, error)
     operation, record, receipt = matches[0]
     check(receipt and receipt.get("applied_at"), error)
@@ -425,7 +450,7 @@ def imported_operation(project: Path, source: Path) -> dict[str, Any] | None:
     notice = notices[0]
     # Import preserves an existing local spelling. Verify both spellings name the same file.
     expected = within(project, record["source_notice"]["path"], "source_notice.path")
-    check(expected.parent == source and expected.name.casefold() == notice.name.casefold()
+    check(expected.parent.samefile(source) and expected.name.casefold() == notice.name.casefold()
           and expected.is_file() and expected.samefile(notice), error)
     check_marker(notice, marker(record, None, operation, original))
     check(record["source_notice"]["sha256"] == file_digest(notice), error)
@@ -544,8 +569,8 @@ def inspect(args: argparse.Namespace) -> dict[str, Any]:
             old = load_json(record_file)
             check(old.get("project") == str(project) and old.get("kind") == "intake" and
                   old.get("operation_id") == operation.name, "intake 操作身份不符")
-            if (operation / "receipt.json").exists():
-                receipt = load_json(operation / "receipt.json")
+            receipt = read_receipt(operation / "receipt.json")
+            if receipt is not None:
                 inspect_receipt(operation, old, receipt, project)
                 return {"command": "inspect", "status": "already_applied" if receipt.get("applied_at") else "resume_required",
                         "operation_directory": str(operation), "targets": old.get("targets", []), "errors": [], "limitations": []}
@@ -1113,7 +1138,7 @@ def validate_bundle(operation: Path, receipt: Any = None) -> tuple[dict[str, Any
     check_code(record, project, receipt)
     plan_sha, manifest = draft_files(record, project, operation, targets)
     intended = write_intents(record, project, operation, plan_sha)
-    if receipt:
+    if receipt is not None:
         bind_receipt(receipt, intended)
     check_output_state(record, project, operation, targets, receipt)
     item_refs = check_items(record, sources, targets)
@@ -1126,12 +1151,12 @@ def validate_bundle(operation: Path, receipt: Any = None) -> tuple[dict[str, Any
 
 def validate(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
     operation = operation_path(args.operation)
-    receipt = load_json(operation / "receipt.json") if (operation / "receipt.json").exists() else None
     result: dict[str, Any] = {"command": "validate", "operation_directory": str(operation), "plan_sha256": None,
                               "structural_errors": [], "errors": [], "source_changed": False,
                               "application_blockers": [], "unresolved_boundary_questions": [],
                               "semantic_completeness": "not_decided_by_program", "limitations": []}
     try:
+        receipt = read_receipt(operation / "receipt.json")
         record, _, plan_sha, application_blockers, unresolved = validate_bundle(operation, receipt)
         result["plan_sha256"] = plan_sha
         result["application_blockers"] = application_blockers
@@ -1315,7 +1340,7 @@ def apply(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
                               "errors": [], "limitations": []}
     with locked(project, record["kind"], operation):
         receipt_file = operation / "receipt.json"
-        receipt = load_json(receipt_file) if receipt_file.exists() else None
+        receipt = read_receipt(receipt_file)
         if receipt and receipt.get("applied_at"):
             # A completed CUT is immutable as an operation, though successor work can continue.
             plan_sha, _ = plan_manifest(operation)
@@ -1335,7 +1360,7 @@ def apply(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             if record["kind"] == "feature":
                 matches = existing_feature_ops(project, record["source"]["directory"])
                 check(len(matches) == 1 and matches[0][0] == operation, "正式来源存在其他 CUT 操作")
-            if receipt:
+            if receipt is not None:
                 bind_receipt(receipt, intended)
             else:
                 for target in record["targets"]:

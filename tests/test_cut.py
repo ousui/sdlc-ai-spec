@@ -462,6 +462,92 @@ class CutContractTests(unittest.TestCase):
         self.assertEqual(invoke(*args)[0], 3)
         self.assertFalse((other / ".sdlc/cuts/cut-again").exists())
 
+    def test_interrupted_source_uses_directory_identity_until_notice_is_written(self):
+        op = self.make_feature()
+        sha = self._validated_sha(op)
+        base = self.project / ".sdlc/specs"
+        alternate = base / "002-DEMO"
+        alias = alternate.exists()
+        if not alias:
+            write(alternate / "spec.md", "Distinct source\n")
+        with patch.object(CUT, "publish_notice", side_effect=OSError("before notice")):
+            result, code = CUT.apply(SimpleNamespace(operation=str(op), expected_plan_sha=sha))
+        self.assertEqual((code, result["status"]), (4, "incomplete"))
+        self.assertTrue((base / "004-b/spec.md").exists())
+        self.assertFalse((base / "002-demo/cut.md").exists())
+        receipt = (op / "receipt.json").read_bytes()
+        code, result = invoke("inspect", "--project", self.project, "--kind", "feature",
+                              "--source", ".sdlc/specs/002-DEMO", "--workspace", ".sdlc/cuts/second")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "resume_required" if alias else "preview_created")
+        self.assertEqual((self.project / ".sdlc/cuts/second").exists(), not alias)
+        self.assertEqual((op / "receipt.json").read_bytes(), receipt)
+        self.assertEqual(invoke("apply", "--operation", op, "--expected-plan-sha", sha)[1]["status"], "applied")
+
+    def test_import_preserves_directory_and_notice_spelling(self):
+        import store_changes
+        op, other = self._publish_and_link()
+        init = ROOT / "dist/scripts/python/init_project.py"
+        subprocess.run([sys.executable, "-I", "-B", str(init), "--project", str(other), "--json",
+                        "--mode", "local", "--seed", "none"], cwd=other, capture_output=True, check=True)
+        name = "specs/002-demo/cut.md"
+        local = other / ".sdlc/specs/002-DEMO/CUT.MD"
+        write(local, "# 本地原稿\n")
+        alias = (other / ".sdlc" / name).exists()
+        plan = store_changes.prepare(other, "import", [], ["002-demo"], [])
+        proposal = Path(plan["proposal"])
+        choices = json.loads(proposal.read_text())
+        choices[name] = {"action": "copy", "source": str(self.project / ".sdlc")}
+        proposal.write_text(json.dumps(choices))
+        store_changes.apply(other, Path(plan["transaction"]))
+        self.assertIn("002-DEMO", os.listdir(local.parent.parent))
+        if alias:
+            self.assertEqual(local.read_bytes(), (self.project / ".sdlc" / name).read_bytes())
+        else:
+            self.assertEqual(local.read_text(), "# 本地原稿\n")
+            write(local.parent / "spec.md", "Another feature\n")
+        code, result = invoke("inspect", "--project", other, "--kind", "feature",
+                              "--source", ".sdlc/specs/002-DEMO", "--workspace", ".sdlc/cuts/other")
+        self.assertEqual(code, 0, result)
+        self.assertEqual(result["status"], "already_applied" if alias else "preview_created")
+        if alias:
+            self.assertEqual(result["operation_directory"], str(op))
+
+    def test_destination_alias_is_rejected_before_receipt_and_publication(self):
+        op = self.make_feature()
+        record = self._record(op)
+        record["targets"][1]["directory"] = ".sdlc/specs/003-A"
+        self._save(op, record)
+        sha = CUT.plan_manifest(op)[0]
+        base = self.project / ".sdlc/specs"
+        alias = (base / "002-DEMO").exists()
+        for action in ("validate", "apply"):
+            extra = ("--expected-plan-sha", sha) if action == "apply" else ()
+            code, result = invoke(action, "--operation", op, *extra)
+            self.assertEqual(code, 3 if alias else 0, result)
+            if alias:
+                self.assertIn("两个目标", result["errors"][0])
+                self.assertFalse((op / "receipt.json").exists())
+                self.assertFalse((base / "003-a").exists())
+        if not alias:
+            self.assertFalse((base / "003-a").samefile(base / "003-A"))
+
+    def test_empty_receipt_is_never_replaced(self):
+        op = self.make_feature()
+        sha = self._validated_sha(op)
+        receipt = op / "receipt.json"
+        write(receipt, "{}\n")
+        before = receipt.stat().st_mtime_ns
+        for args in (("inspect", "--project", self.project, "--kind", "feature",
+                      "--source", ".sdlc/specs/002-demo", "--workspace", ".sdlc/cuts/second"),
+                     ("validate", "--operation", op),
+                     ("apply", "--operation", op, "--expected-plan-sha", sha)):
+            code, result = invoke(*args)
+            self.assertEqual(code, 3, result)
+            self.assertEqual((receipt.read_bytes(), receipt.stat().st_mtime_ns), (b"{}\n", before))
+            self.assertFalse((self.project / ".sdlc/specs/003-a").exists())
+            self.assertFalse((self.project / ".sdlc/cuts/second").exists())
+
     def test_mixed_case_notice_blocks_legacy_preview_but_user_document_does_not(self):
         op = self.make_feature(existing_cut="# 普通用户材料\n")
         self._validated_sha(op)

@@ -8,7 +8,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --feature)
             [[ $# -ge 2 && -n "$2" ]] || { echo 'ERROR: --feature needs a value' >&2; exit 1; }
-            feature=(--feature "$2"); shift 2 ;;
+            feature=(--feature="$2"); shift 2 ;;
         --help|-h) echo 'Usage: project-paths.sh [--feature PATH]'; exit 0 ;;
         *) echo "ERROR: Unknown option: $1" >&2; exit 1 ;;
     esac

@@ -76,8 +76,12 @@ _sdlc_feature_json() {
     _sdlc_store resolve --project "$1" --field FEATURE_JSON
 }
 
-_sdlc_feature_path() {
-    _sdlc_store feature --project "$1" --value "$2" --field FEATURE_DIR
+_sdlc_feature_field() {
+    # Bash command substitution strips all trailing LFs. Preserve the path
+    # verbatim and remove only the field printer's newline and our sentinel.
+    local output
+    output=$(_sdlc_store feature --project "$2" --value="$3" --field "$4" && printf .) || return 1
+    printf -v "$1" '%s' "${output%$'\n.'}"
 }
 
 _sdlc_validate_paths() {
@@ -88,7 +92,7 @@ _sdlc_validate_paths() {
         return 1
     }
     if [[ $# -gt 1 ]]; then
-        python3 -I -B "$root/scripts/python/path_guard.py" --plugin-root "$root" --project-root "$1" --feature "$2"
+        python3 -I -B "$root/scripts/python/path_guard.py" --plugin-root "$root" --project-root "$1" --feature="$2"
     else
         python3 -I -B "$root/scripts/python/path_guard.py" --plugin-root "$root" --project-root "$1"
     fi
@@ -166,14 +170,14 @@ _persist_feature_json() {
     local repo_root="$1"
     local feature_dir_value="$2"
     _sdlc_validate_paths "$repo_root" "$feature_dir_value" || return 1
-    feature_dir_value=$(_sdlc_store feature --project "$repo_root" --value "$feature_dir_value" --field FEATURE_VALUE) || return 1
+    _sdlc_feature_field feature_dir_value "$repo_root" "$feature_dir_value" FEATURE_VALUE || return 1
     # Preserve upstream parser fallback and unchanged-selection no-op semantics.
     local current_val
     current_val=$(read_feature_json_feature_directory "$repo_root") || return 1
     if [[ "$current_val" == "$feature_dir_value" ]]; then
         return 0
     fi
-    _sdlc_store feature --project "$repo_root" --value "$feature_dir_value" --persist >/dev/null
+    _sdlc_store feature --project "$repo_root" --value="$feature_dir_value" --persist >/dev/null
 }
 
 get_feature_paths() {
@@ -208,7 +212,7 @@ get_feature_paths() {
     if [[ -n "${SDLC_FEATURE_DIRECTORY:-}" ]]; then
         feature_dir="$SDLC_FEATURE_DIRECTORY"
         # Normalize relative paths to absolute under repo root
-        feature_dir=$(_sdlc_feature_path "$repo_root" "$feature_dir") || return 1
+        _sdlc_feature_field feature_dir "$repo_root" "$feature_dir" FEATURE_DIR || return 1
         # Persist to feature.json so future sessions without the env var still
         # work — unless the caller opted out for read-only resolution (#3025).
         if [[ "$no_persist" != true ]]; then
@@ -220,7 +224,7 @@ get_feature_paths() {
         if [[ -n "$_fd" ]]; then
             feature_dir="$_fd"
             # Normalize relative paths to absolute under repo root
-            feature_dir=$(_sdlc_feature_path "$repo_root" "$feature_dir") || return 1
+            _sdlc_feature_field feature_dir "$repo_root" "$feature_dir" FEATURE_DIR || return 1
         else
             echo "ERROR: Feature directory not found. Set SDLC_FEATURE_DIRECTORY or ensure .sdlc/feature.json contains feature_directory." >&2
             return 1

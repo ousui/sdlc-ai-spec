@@ -29,6 +29,7 @@
 - intake workspace：项目内一个明确普通目录，不能靠它伪造 .sdlc；未指定目录时只在会话预览。
 - snapshot_path、draft_directory、source_notice.draft_path 相对操作目录；draft_files.path 相对对应目标草稿目录。
 - 正式来源、操作目录和目标不得互相包含；目标之间互不包含。source/ 与 draft/ 是操作目录内部结构，不受此条禁止。
+- 在写入前按目标文件系统的查找规则检查目录冲突。同一来源目录的不同有效拼写共用原操作，中断后从原回执续办。导入时在本地副本核实来源目录和说明文件身份，保留权威库原始记录。
 - 输出路径不得为绝对路径或包含 ..、控制字符、换行；实际写入不能借符号链接/硬链接触及原文件或项目外。不得跟随符号链接递归收集来源。
 - 只读的 intake 外部输入文件可以是用户明确的绝对路径，正式写入仍在 project 内。来源链接或不能快照的特殊文件应报告限制并明确处理，不能静默漏过。
 
@@ -220,6 +221,8 @@ intake 的 operation_directory 为普通操作目录的项目相对位置。该�
 | applied_at | string/null | 完成前 null；全部写入验证后为 UTC ISO 8601 时间 |
 
 feature 的 inspect 和 apply 先取资料库写锁，再取 CUT 锁。锁冲突时保留原操作，待释放后重试。intake 不需要资料库写锁。
+
+只有回执文件缺失时才允许创建首份回执。遇到空对象、格式错误或与原操作不符的回执，保留现场并停止。
 
 writes.path 相对 project；role 为 successor-origin、successor-material、source-notice。source-notice 的 target 为 null，其他为目标 key。所有字段在正式发布前固定，completed 逐项更新。回执采用同目录临时文件加原子替换保存，不能据此声称多个需求目录是全局事务。
 

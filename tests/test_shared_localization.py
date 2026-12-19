@@ -25,6 +25,14 @@ from render import render_source
 import upgrade
 
 class SharedLocalizationTests(unittest.TestCase):
+    def test_plan_link_destination_preserves_relative_directory(self):
+        source = '**Spec**: [spec.md](./spec.md)'
+        translated = '**规格**: [spec.md](./spec.md)'
+        localize.validate_presentation_contract('plan-template', source, translated)
+        for path in ('../spec.md', '/spec.md', './wrong/spec.md', './spec.md#wrong', 'spec.md'):
+            with self.subTest(path=path), self.assertRaises(localize.LocalizationError):
+                localize.validate_presentation_contract('plan-template', source, translated.replace('./spec.md', path))
+
     def test_all_public_skills_have_one_entry_without_exceptions(self):
         package=ROOT/'dist'
         self.assertEqual({p.name for p in (package/'skills').iterdir()},

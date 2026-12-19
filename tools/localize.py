@@ -499,7 +499,11 @@ def presentation_contract(text: str) -> dict:
     Human-readable headings, field labels and example prose may be localized after
     source review. The exact source and translated bytes are still hash-bound.
     """
-    return machine_contract(text)
+    contract = machine_contract(text)
+    # Template labels can be translated. Preserve inline link destinations
+    # in source order, including relative directory components and fragments.
+    contract['link_targets'] = tuple(re.findall(r'\]\(([^)\r\n]*)\)', text))
+    return contract
 
 
 def validate_presentation_contract(name: str, source: str, text: str) -> None:

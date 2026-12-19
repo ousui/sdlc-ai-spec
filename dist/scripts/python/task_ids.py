@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import sys
@@ -14,10 +15,13 @@ from sdlc_store import MAX_FILE, PLUGIN, document_path, feature_path, parse_obje
 LEDGER = '.task-ids.json'
 
 
+def _counts(data: bytes | None) -> Counter[int]:
+    text = (data or b'').decode('utf-8-sig')
+    return Counter(int(task_id[1:]) for _, _, _, task_id in checkboxes(text) if task_id)
+
+
 def identifiers(data: bytes | None) -> set[int]:
-    if data is None:
-        return set()
-    return {int(task_id[1:]) for _, _, _, task_id in checkboxes(data.decode('utf-8-sig')) if task_id}
+    return set(_counts(data))
 
 
 def high_water(data: bytes | None) -> int:
@@ -30,16 +34,26 @@ def high_water(data: bytes | None) -> int:
     return record['high_water']
 
 
-def transition(before: bytes | None, after: bytes | None, history: bytes | None) -> bytes | None:
-    old, new = identifiers(before), identifiers(after)
+def transition(before: bytes | None, after: bytes | None, history: bytes | None, *,
+               edit: bool = True) -> bytes | None:
+    prior, proposed = _counts(before), _counts(after)
+    old, new = set(prior), set(proposed)
     maximum = max(high_water(history), max(old, default=0))
-    # No metadata is introduced for an ordinary first generation or unchanged
-    # task set. Once IDs are retired, the reservation survives even file deletion.
-    if history is None and not old - new:
+    if edit:
+        # Allow existing ambiguous rows to be retained or repaired, never multiplied.
+        duplicates = {n for n, count in proposed.items() if count > max(1, prior[n])}
+        if duplicates:
+            raise ValueError('Duplicate task IDs: ' + ', '.join(f'T{n:03d}' for n in sorted(duplicates)))
+    # A copy can bring existing active rows from a different workspace. Ordinary
+    # edits allocate new IDs above the active maximum even before the first retirement.
+    reserve = history is not None or bool(old - new)
+    if edit or reserve:
+        reused = {value for value in new - old if value <= maximum}
+        if reused:
+            reason = 'Retired task IDs cannot be reused' if reserve else f'New task IDs must exceed T{maximum:03d}'
+            raise ValueError(reason + ': ' + ', '.join(f'T{n:03d}' for n in sorted(reused)))
+    if not reserve:
         return None
-    reused = {value for value in new - old if value <= maximum}
-    if reused:
-        raise ValueError('Retired task IDs cannot be reused: ' + ', '.join(f'T{n:03d}' for n in sorted(reused)))
     return (json.dumps({'schema': 1, 'high_water': max(maximum, max(new, default=0))},
                        indent=2) + '\n').encode()
 

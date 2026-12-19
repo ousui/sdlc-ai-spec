@@ -77,6 +77,11 @@ def differential_cases() -> tuple:
         ('spec-override','resolve-template.sh',('spec-template','--json')),
         ('explicit-plan','setup-plan.sh',('--json',)),
         ('explicit-plan-no-persist','setup-plan.sh',('--json',)),
+        ('explicit-trailing-lf','setup-plan.sh',('--json',)),
+        ('explicit-dash-paths','check-prerequisites.sh',('--json','--paths-only')),
+        ('explicit-dash-plan','setup-plan.sh',('--json',)),
+        ('explicit-dash-absolute','setup-plan.sh',('--json',)),
+        ('saved-dash-plan','setup-plan.sh',('--json',)),
         ('dot-paths','check-prerequisites.sh',('--json','--paths-only')),
         ('dot-slash-paths','check-prerequisites.sh',('--json','--paths-only')),
         ('dot-plan','setup-plan.sh',('--json',)),
@@ -122,6 +127,15 @@ def compare(baselines: Path) -> list[dict]:
                     else:
                         shutil.copytree(baseline/'.specify',state)
                     relative=('.sdlc/' if ported else '')+'specs/001-fixture'
+                    if case == 'explicit-trailing-lf':
+                        relative = 'docs/001-feature\n'
+                        sibling = project/relative.rstrip('\n')
+                        sibling.mkdir(parents=True)
+                        (sibling/'spec.md').write_text('Unselected specification\n')
+                    if case.startswith(('explicit-dash-', 'saved-dash-')):
+                        relative = '-draft/001-feature'
+                        if case == 'explicit-dash-absolute':
+                            relative = str(project.resolve()/relative)
                     if case.startswith('dot-'):
                         relative = './' if case.startswith('dot-slash-') else '.'
                     if case.startswith('store-'):
@@ -140,7 +154,7 @@ def compare(baselines: Path) -> list[dict]:
                         relative = str(prefix_path) + '/' + relative + '/.'
                     feature=project/relative;feature.mkdir(parents=True, exist_ok=True)
                     selection = state/'feature.json'
-                    previous = case.startswith('store-') or case in ('alias-explicit-root-plan', 'alias-no-persist', 'alias-paths-only')
+                    previous = case.startswith(('store-', 'explicit-dash-', 'explicit-trailing-lf')) or case in ('alias-explicit-root-plan', 'alias-no-persist', 'alias-paths-only')
                     selection.write_text('{invalid\n' if case.startswith('explicit-plan') or case == 'invalid-selection'
                                          else json.dumps({'feature_directory':'previous' if previous else relative})+'\n')
                     selection_before = selection.read_bytes(), selection.stat().st_mtime_ns
@@ -166,6 +180,12 @@ def compare(baselines: Path) -> list[dict]:
                     script_dir=(package/'scripts/bash') if ported else state/'scripts/bash'
                     result=subprocess.run(['bash',str(script_dir/script),*args],cwd=project,
                         env=env,capture_output=True,text=True,timeout=20)
+                    if case == 'explicit-trailing-lf':
+                        if (set(sibling.iterdir()) != {sibling/'spec.md'} or
+                                (sibling/'spec.md').read_text() != 'Unselected specification\n' or
+                                not (feature/'plan.md').is_file() or
+                                json.loads(selection.read_text())['feature_directory'] != relative):
+                            raise AssertionError(f'Explicit feature path lost its final LF: {host}/{ported}')
                     def normalize(text):
                         if ported: text=reverse_names(text, bare=True)
                         text=text.replace(str(package)+'/templates/',str(project)+'/.specify/templates/')

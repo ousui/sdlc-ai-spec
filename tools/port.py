@@ -55,7 +55,7 @@ def port_script(name: str,text: str) -> str:
                 resolver + '() {\n    local template_name="$1"\n    local repo_root="$2"',
                 f'''{resolver}() {{
     local state_dir
-    state_dir=$(_sdlc_state_dir "$2") || return 2
+    _sdlc_read_path state_dir _sdlc_state_dir "$2" || return 2
     _sdlc_{resolver} "$1" "$state_dir"
 }}
 
@@ -68,7 +68,8 @@ _sdlc_{resolver}() {{
             'local core\n    core="$(_sdlc_plugin_root)/templates/${template_name}.md" || return 2',count=2)
     elif name=='create-new-feature.sh':
         text=replace_once(text,'SPECS_DIR="$REPO_ROOT/specs"',
-            'SPECS_DIR="$(_sdlc_state_dir "$REPO_ROOT")/specs" || exit 1')
+            '_sdlc_read_path SPECS_DIR _sdlc_state_dir "$REPO_ROOT" || exit 1\n'
+            'SPECS_DIR="$SPECS_DIR/specs"')
         text=replace_once(text,'SPEC_FILE="$FEATURE_DIR/spec.md"',
             'SPEC_FILE="$FEATURE_DIR/spec.md"\n_sdlc_validate_paths "$REPO_ROOT" "$FEATURE_DIR" || exit 1')
     elif name=='setup-tasks.sh':
@@ -77,7 +78,7 @@ _sdlc_{resolver}() {{
         text = replace_once(text,
             'TASKS_TEMPLATE=$(resolve_template "tasks-template" "$REPO_ROOT") || true\n'
             'if TASKS_TEMPLATE_CONTENT=$(resolve_template_content "tasks-template" "$REPO_ROOT";',
-            'tasks_state_dir=$(_sdlc_state_dir "$REPO_ROOT") || exit 2\n'
+            '_sdlc_read_path tasks_state_dir _sdlc_state_dir "$REPO_ROOT" || exit 2\n'
             'TASKS_TEMPLATE=$(_sdlc_resolve_template "tasks-template" "$tasks_state_dir") || true\n'
             'if TASKS_TEMPLATE_CONTENT=$(_sdlc_resolve_template_content "tasks-template" "$tasks_state_dir";')
         text=replace_once(text,"or run 'specify init' / reinstall shared infra to restore the core .sdlc/templates/tasks-template.md template.",

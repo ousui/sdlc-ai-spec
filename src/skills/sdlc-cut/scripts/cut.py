@@ -161,7 +161,11 @@ def disjoint(a: Path, b: Path, label: str) -> None:
     if (len(a.parts) == len(b.parts) and not a.exists() and not b.exists()
             and any(unicodedata.category(c) == "Cn" for c in a.name + b.name)
             and a.parent.samefile(b.parent)):
-        check(case_sensitive(a.parent), f"{label} 含当前 Unicode 版本无法核实大小写的名称：{a} / {b}")
+        # Differing ASCII feature numbers before the first hyphen cannot
+        # fold into one another, even when the suffix is unknown.
+        left, right = (re.match(r"([0-9]+)-", p.name) for p in (a, b))
+        if not (left and right and left[1] != right[1]):
+            check(case_sensitive(a.parent), f"{label} 含当前 Unicode 版本无法核实大小写的名称：{a} / {b}")
 
 
 def scope(project: Path, kind: str, operation: Path) -> Path:

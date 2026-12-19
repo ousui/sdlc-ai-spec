@@ -76,12 +76,17 @@ _sdlc_feature_json() {
     _sdlc_store resolve --project "$1" --field FEATURE_JSON
 }
 
-_sdlc_feature_field() {
+_sdlc_read_path() {
     # Bash command substitution strips all trailing LFs. Preserve the path
     # verbatim and remove only the field printer's newline and our sentinel.
-    local output
-    output=$(_sdlc_store feature --project "$2" --value="$3" --field "$4" && printf .) || return 1
-    printf -v "$1" '%s' "${output%$'\n.'}"
+    local output destination="$1"
+    shift
+    output=$("$@" && printf .) || return 1
+    printf -v "$destination" '%s' "${output%$'\n.'}"
+}
+
+_sdlc_feature_field() {
+    _sdlc_read_path "$1" _sdlc_store feature --project "$2" --value="$3" --field "$4"
 }
 
 _sdlc_validate_paths() {
@@ -434,7 +439,7 @@ for _, ext_id in sorted(ranked):
 #   4. .sdlc/templates/ (core)
 resolve_template() {
     local state_dir
-    state_dir=$(_sdlc_state_dir "$2") || return 2
+    _sdlc_read_path state_dir _sdlc_state_dir "$2" || return 2
     _sdlc_resolve_template "$1" "$state_dir"
 }
 
@@ -550,7 +555,7 @@ except Exception:
 # Returns composed content string on stdout; exit code 1 if not found.
 resolve_template_content() {
     local state_dir
-    state_dir=$(_sdlc_state_dir "$2") || return 2
+    _sdlc_read_path state_dir _sdlc_state_dir "$2" || return 2
     _sdlc_resolve_template_content "$1" "$state_dir"
 }
 

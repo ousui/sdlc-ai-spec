@@ -113,6 +113,37 @@ class RelativeStorePathTests(unittest.TestCase):
                     self.assertFalse((self.base / 'authority\n').exists())
                     self.assertFalse((self.a / '.sdlc').exists())
 
+    def test_designated_authority_trailing_newlines_select_only_registered_templates_and_specs(self):
+        authority = self.base / 'authority\n\n'
+        sibling = self.base / 'authority'
+        (self.main / '.sdlc').rename(authority)
+        self.runpy('sdlc_store.py', 'register', '--authority', str(authority))
+        for directory, label in ((authority, 'selected'), (sibling, 'wrong')):
+            templates = directory / 'templates/overrides'
+            templates.mkdir(parents=True, exist_ok=True)
+            for kind in ('plan', 'tasks', 'spec'):
+                (templates / (kind + '-template.md')).write_text(f'{label} {kind}\n')
+        before = fixture.files(sibling)
+        name = 'specs/001-one'
+        feature = authority / name
+        feature.mkdir(parents=True)
+        (feature / 'spec.md').write_text('Original\n')
+        value = '.sdlc/' + name
+        plan = self.shell('setup-plan.sh', value)
+        self.assertEqual(plan['IMPL_PLAN'], str(feature / 'plan.md'))
+        self.assertEqual((feature / 'plan.md').read_bytes(), b'selected plan\n')
+        tasks = self.shell('setup-tasks.sh', value)
+        self.assertEqual(tasks['TASKS_TEMPLATE'], str(authority / 'templates/overrides/tasks-template.md'))
+        self.assertEqual(tasks['TASKS_TEMPLATE_CONTENT'], 'selected tasks\n')
+        created = self.shell('create-new-feature.sh', None, '--number', '17', '--short-name', 'sample', 'sample')
+        target = authority / 'specs/017-sample'
+        self.assertEqual(created['SPEC_FILE'], str(target / 'spec.md'))
+        self.assertEqual((target / 'spec.md').read_bytes(), b'selected spec\n')
+        selection = Path(self.binding(self.a)['FEATURE_JSON'])
+        self.assertEqual(json.loads(selection.read_text())['feature_directory'], str(target))
+        self.assertEqual(fixture.files(sibling), before)
+        self.assertFalse((sibling / 'specs').exists())
+
     def test_shared_equivalent_relative_paths_preserve_store_and_noop_selection(self):
         self.check_shared_spellings()
 

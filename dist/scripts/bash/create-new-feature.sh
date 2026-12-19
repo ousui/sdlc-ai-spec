@@ -285,7 +285,8 @@ REPO_ROOT=$(get_repo_root) || exit 1
 
 cd "$REPO_ROOT"
 
-SPECS_DIR="$(_sdlc_state_dir "$REPO_ROOT")/specs" || exit 1
+_sdlc_read_path SPECS_DIR _sdlc_state_dir "$REPO_ROOT" || exit 1
+SPECS_DIR="$SPECS_DIR/specs"
 if [ "$DRY_RUN" != true ]; then
     mkdir -p "$SPECS_DIR"
 fi

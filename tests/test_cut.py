@@ -573,6 +573,17 @@ class CutContractTests(unittest.TestCase):
             self.assertEqual((code, apply_code), (0, 0), (result, applied))
             self.assertFalse((base / "003-\u1c89").samefile(base / "003-\u1c8a"))
 
+    def test_distinct_target_numbers_with_new_unicode_characters_can_publish(self):
+        op = self.make_feature()
+        record = self._record(op)
+        record["targets"][0]["directory"] = ".sdlc/specs/003-\u1c89\U0001fae9"
+        self._save(op, record)
+        sha = self._validated_sha(op)
+        code, result = invoke("apply", "--operation", op, "--expected-plan-sha", sha)
+        self.assertEqual((code, result["status"]), (0, "applied"), result)
+        for entry in record["targets"]:
+            self.assertTrue((self.project / entry["directory"] / "spec.md").is_file())
+
     def test_malformed_receipt_cannot_resume_or_claim_completion(self):
         op = self.make_feature()
         sha = self._validated_sha(op)

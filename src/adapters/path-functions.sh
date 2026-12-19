@@ -21,12 +21,17 @@ _sdlc_feature_json() {
     _sdlc_store resolve --project "$1" --field FEATURE_JSON
 }
 
-_sdlc_feature_field() {
+_sdlc_read_path() {
     # Bash command substitution strips all trailing LFs. Preserve the path
     # verbatim and remove only the field printer's newline and our sentinel.
-    local output
-    output=$(_sdlc_store feature --project "$2" --value="$3" --field "$4" && printf .) || return 1
-    printf -v "$1" '%s' "${output%$'\n.'}"
+    local output destination="$1"
+    shift
+    output=$("$@" && printf .) || return 1
+    printf -v "$destination" '%s' "${output%$'\n.'}"
+}
+
+_sdlc_feature_field() {
+    _sdlc_read_path "$1" _sdlc_store feature --project "$2" --value="$3" --field "$4"
 }
 
 _sdlc_validate_paths() {

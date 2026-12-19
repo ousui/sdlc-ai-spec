@@ -55,7 +55,7 @@ fi
 [[ -f "$QUICKSTART" ]] && docs+=("quickstart.md")
 
 # Resolve tasks template through override stack
-tasks_state_dir=$(_sdlc_state_dir "$REPO_ROOT") || exit 2
+_sdlc_read_path tasks_state_dir _sdlc_state_dir "$REPO_ROOT" || exit 2
 TASKS_TEMPLATE=$(_sdlc_resolve_template "tasks-template" "$tasks_state_dir") || true
 if TASKS_TEMPLATE_CONTENT=$(_sdlc_resolve_template_content "tasks-template" "$tasks_state_dir"; status=$?; printf x; exit "$status"); then
     TASKS_TEMPLATE_CONTENT="${TASKS_TEMPLATE_CONTENT%x}"

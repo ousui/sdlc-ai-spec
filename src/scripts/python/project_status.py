@@ -239,6 +239,12 @@ def _opening_fence(line: str, base: int):
     return None
 
 
+def _lazy_continuation(line: str, base: int) -> bool:
+    """An unindented line of plain text still belongs to the open list paragraph."""
+    return not (_ITEM.match(line, base) or _BREAK.match(line, base) or _opening_fence(line, base)
+                or re.match(r' {0,3}(?:#{1,6}(?: |$)|>|<!--)', line[base:]))
+
+
 def meaningful_lines(text: str):
     """Read Markdown in block order; do not infer examples from business-title words.
 
@@ -276,8 +282,22 @@ def meaningful_lines(text: str):
             continue
         levels = []
         if not comment and line.strip():
-            while list_indents and indent < list_indents[-1]:
-                list_indents.pop()
+            depth = len(list_indents)
+            while depth and indent < list_indents[depth - 1]:
+                depth -= 1
+            if depth < len(list_indents):
+                # Do not discard the paragraph's container for a lazy
+                # continuation. A real sibling starts with no prior paragraph,
+                # even if its nested content reuses the same column.
+                outer = list_indents[depth - 1] if depth else 0
+                if prior is not None and _lazy_continuation(line, outer):
+                    line, comment = _visible_comment_text(line, comment)
+                    paragraph = prior
+                    if example_level is None:
+                        yield number, line
+                    continue
+                del list_indents[depth:]
+                prior = None
             base = list_indents[-1] if list_indents else 0
             # HTML-looking text in an indented code block is also literal.
             if indent - base >= 4:

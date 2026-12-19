@@ -102,21 +102,37 @@ class TaskProposalTests(unittest.TestCase):
             with self.subTest(middle=middle):
                 text = ('## Phase 1: Setup\n- [x] T001 done\n\n' + middle
                         + '- [ ] T002 active\n  ~~~sh\n  echo active\n  ~~~\n')
-                self.tasks.write_text(text)
-                report = self.f.runpy('project_status.py', '--feature', str(self.tasks.parent))
-                self.assertTrue(report['tasks']['reliable'])
-                self.assertEqual((report['tasks']['total'], report['tasks']['unchecked']), (2, 1))
-                self.assertEqual(self.f.runpy('task_ids.py', '--feature', str(self.tasks.parent))['next_id'], 'T003')
-                plan = self.prepare()
-                self.request(plan, {'mark': ['T999']})
-                suffix = '## 阶段 2：收敛\n- [ ] T003 fix per FR-002 (missing)\n'
-                self.request(plan, {'append': suffix.replace('T003', 'T002')})
-                self.request(plan, {'append': suffix}, ok=True)
-                self.f.apply(plan)
-                self.assertEqual(self.tasks.read_text(), text + suffix)
-                plan = self.prepare()
-                self.check_candidate(plan, {'mark': ['T002', 'T003']},
-                                     (text + suffix).replace('[ ] T002', '[X] T002').replace('[ ] T003', '[X] T003').encode())
+                self.check_fenced_task_edits(text)
+
+    def test_sibling_after_lazy_continuation_or_nested_empty_item_preserves_task_identity(self):
+        for middle, pad in (('note\n-\n  ~~~md\n  sample\n', ''),
+                            ('note\n-\n    ~~~md\n  - [ ] T999 code\n    ~~~\n', ''),
+                            ('- -\n    ~~~md\n    example\n', '  ')):
+            with self.subTest(middle=middle):
+                text = ('## Phase 1: Setup\n- [x] T001 done\n' + middle + pad + '- [ ] T002 active\n'
+                        + pad + '  ~~~sh\n' + pad + '  echo active\n' + pad + '  ~~~\n')
+                self.check_fenced_task_edits(text)
+
+    def check_fenced_task_edits(self, text):
+        self.tasks.write_text(text)
+        report = self.f.runpy('project_status.py', '--feature', str(self.tasks.parent))
+        self.assertTrue(report['tasks']['reliable'])
+        self.assertEqual((report['tasks']['total'], report['tasks']['unchecked']), (2, 1))
+        self.assertEqual(self.f.runpy('task_ids.py', '--feature', str(self.tasks.parent))['next_id'], 'T003')
+        plan = self.prepare()
+        self.request(plan, {'mark': ['T999']})
+        suffix = '## 阶段 2：收敛\n- [ ] T003 fix per FR-002 (missing)\n'
+        self.request(plan, {'append': suffix.replace('T003', 'T002')})
+        duplicate = self.prepare()
+        self.f.replace(duplicate, self.name, text + suffix.replace('T003', 'T002'))
+        self.f.apply(duplicate, ok=False)
+        self.assertEqual(self.tasks.read_bytes(), text.encode())
+        self.request(plan, {'append': suffix}, ok=True)
+        self.f.apply(plan)
+        self.assertEqual(self.tasks.read_text(), text + suffix)
+        plan = self.prepare()
+        self.check_candidate(plan, {'mark': ['T002', 'T003']},
+                             (text + suffix).replace('[ ] T002', '[X] T002').replace('[ ] T003', '[X] T003').encode())
 
     def test_rejects_unreviewed_ambiguous_or_unsupported_changes(self):
         self.tasks.write_bytes(b'- [ ] T001 first\n- [x] T002 done\n<!-- [ ] T003 comment -->\n')

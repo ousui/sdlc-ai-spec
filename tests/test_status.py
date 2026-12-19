@@ -315,6 +315,21 @@ class StatusTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual([key for _, _, _, key in status.checkboxes(text)], ['T002'])
 
+    def test_list_paragraph_and_fence_transitions_match_commonmark(self):
+        from itertools import product
+        from markdown_it import MarkdownIt
+        parser = MarkdownIt('commonmark')
+        for note, marker, fence_indent, task_indent in product(
+                ('', 'note\n', '  note\n', '  - inner\nnote\n', 'note\n\n'),
+                ('-', '- -', '- - -', '  -', '  2.', '1. -', '- 2. ~~~md'),
+                ('  ', '    ', '      '), ('', '  ', '    ')):
+            opening = '' if '~' in marker else fence_indent + '~~~md\n'
+            text = ('- [x] T001 done\n' + note + marker + '\n' + opening
+                    + fence_indent + '- [ ] T999 example\n' + task_indent + '- [ ] T002 active\n')
+            expected = [(token.map[0] + 1, token.content[4:8]) for token in parser.parse(text)
+                        if token.type == 'inline' and token.content.startswith(('[x] T', '[ ] T'))]
+            self.assertEqual([(line, key) for line, _, _, key in status.checkboxes(text)], expected, repr(text))
+
     def test_large_exponents_in_version_fields_produce_strict_partial_json(self):
         config = self.state / 'init-options.json'
         for field, key in (('sdlc_version', 'recorded_plugin_version'),

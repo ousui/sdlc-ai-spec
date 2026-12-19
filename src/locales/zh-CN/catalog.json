@@ -232,10 +232,10 @@
       "reviewer": "User-approved localization preview 2026-09-15"
     },
     "plan-template": {
-      "source_sha256": "617f3ef3a3d2a878c8c4539e897f7b20ce1bf0e04d5c64b6ebd78f1caa364465",
-      "translation_sha256": "79b5d87238513c596e4dc15c0cf569a897455871f4c7fd5a7df36fa84f11eae2",
+      "source_sha256": "79ffd1b8a9564e126d436fc91324193fdd684490ebfd2a4071dc510c39a67160",
+      "translation_sha256": "913a8f0ced9b87226fe3a9c3e7fd3fdf9f2a6bdf0d06077845893a80699fedbe",
       "status": "reviewed",
-      "reviewer": "User-approved localization preview 2026-09-15"
+      "reviewer": "Codex (GPT-6) sdlc-maintain-upgrade AI review: retained PLAN translation, full semantic reread after link precheck"
     },
     "tasks-template": {
       "source_sha256": "2352303c003c9546874d55f75ee67e49ad8f9a85ddcebd7a258e4f4b7c1294e2",

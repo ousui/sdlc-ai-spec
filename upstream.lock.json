@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/github/spec-kit",
-  "tag": "v1.5.0",
-  "commit": "5e688358d1b016b4ea9ff0c06d463e0a526bdecf",
+  "tag": "v1.5.1",
+  "commit": "76b80b5f439b7413978c2b28c752a09f92918b3e",
   "script": "sh",
   "events": false,
   "presets": [],
@@ -28,8 +28,8 @@
       "sha256": "38f5e2c8150ee35ee62a5ae3aec66be8bdb15a9805ba20cc3974acdecb6c5e10"
     },
     "scripts/bash/common.sh": {
-      "git_blob": "47f767409ef0ded18bee7251ac41952dd37d5842",
-      "sha256": "85bbedf42634777892018cbd21ff40e1c3041692dec129a47cc684414bb35654"
+      "git_blob": "dd252f47f22207867349f51c389721e9fc9b8be7",
+      "sha256": "a05d140bacabcf7a4bceb438a9f551787150d410a8804ca3b58e0d3b7c59d4b7"
     },
     "scripts/bash/create-new-feature.sh": {
       "git_blob": "fa5dcb7f55ba573c1d2bf08c16b114f6d46518a4",
@@ -96,8 +96,8 @@
       "sha256": "ce7549540fa45543cca797a150201d868e64495fdff39dc38246fb17bd4024b3"
     },
     "templates/plan-template.md": {
-      "git_blob": "36f2eab16880bac670fe43cbe7ef2b9bc8c3aa2f",
-      "sha256": "dfba43da2b2a207ff8c177a0fba03af074fd45e261696b4b64172041fad2e992"
+      "git_blob": "1209d4846f5d5865c08acd15b2ca27bf1d4b4629",
+      "sha256": "3c789335d2d3ff83fd91ac8aaa69100029f6ba1f308d42ffa79b74bfe154a5c5"
     },
     "templates/spec-template.md": {
       "git_blob": "ceb28776215a098e977650ac090c785dcbf53651",
@@ -110,8 +110,8 @@
   },
   "watch_files": {
     "pyproject.toml": {
-      "git_blob": "274a5292b373e929eb0eacfb111614a32757484f",
-      "sha256": "85ee154501d9ab41e3af521989061e682e464f6b1df3382ad859cb9acb0a0d16"
+      "git_blob": "a509e7f7f46a1c44354689adcbbdf3791911b8be",
+      "sha256": "470102cdadda0dc715c6b414994cf244ab2e24122840dfec49076a0184506714"
     },
     "src/specify_cli/__init__.py": {
       "git_blob": "022d9a40eac2177517885e6384fcd49f2c83039b",
@@ -126,8 +126,8 @@
       "sha256": "f107921d5fcc665974106d7d5fc5dd29e129544782c7957064e1b09651fa3a60"
     },
     "src/specify_cli/_file_handles.py": {
-      "git_blob": "9dceb5a80ea3880844ead54960e48646fc90fdf1",
-      "sha256": "1469961771f77d56dda30766c3b5b28bea5fc25e111a936ae80fb887181ef3ca"
+      "git_blob": "0e5f65debf8793c85e4e3172d6512383c013d270",
+      "sha256": "4ba30373809a7e1c1b1eafd2fdc08b46a98b3f979b58d1a76df4147e757f02a3"
     },
     "src/specify_cli/_file_policy.py": {
       "git_blob": "1adae7c28e73b0b3fbe6a5f67803ba1a4fa5bce4",
@@ -170,8 +170,8 @@
       "sha256": "188e9c32f5adb10c4e935d48e305983595c9cb5de738b8f5905fb49a328ef5bb"
     },
     "src/specify_cli/file_helper.py": {
-      "git_blob": "d83c55d86dfd485ab9ab3231548309176a92fb6b",
-      "sha256": "cd318ddfc1265eefbf92e3c08fb650ffda712b9d80a9bd12d86bbd6dd2926e63"
+      "git_blob": "446720dd657593ca824f91042c1ac7c929ed6278",
+      "sha256": "4f769a8a7cbecbb82e2b1fe8c59c0383951444aea16f4371a01d3260750357a3"
     },
     "src/specify_cli/integration_runtime.py": {
       "git_blob": "efcd8a9e63b0c3ebedb30aabe9e29b0555048254",
@@ -258,7 +258,7 @@
       "sha256": "dac5b56ff7e8b393e162465bc8fb1252b5dd520fbb8c2fadca908dba763413e4"
     }
   },
-  "version": "1.5.0",
+  "version": "1.5.1",
   "retired_core_commands": {
     "taskstoissues": {
       "core_path": "templates/commands/taskstoissues.md",

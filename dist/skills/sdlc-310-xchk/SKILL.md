@@ -5,7 +5,7 @@ compatibility: Requires an initialized .sdlc project, Bash and Python 3.9+; run 
 metadata:
   author: github-spec-kit
   source: templates/commands/analyze.md
-  version: 1.5.0
+  version: 1.5.1
 ---
 
 # SDLC AI SPEC sdlc-310-xchk

@@ -1,8 +1,6 @@
 # 实施计划：[FEATURE]
 
-**分支**: `[###-feature-name]` | **日期**: [DATE] | **规格**: [link]
-
-**输入**: 功能规格来源：`.sdlc/specs/[###-feature-name]/spec.md`
+**分支**: `[###-feature-name]` | **日期**: [DATE] | **规格**: [spec.md](./spec.md)
 
 **说明**: 本模板由 `sdlc-200-plan` 填写；执行流程见该能力定义。
 

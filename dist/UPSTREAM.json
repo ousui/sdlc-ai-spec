@@ -1,10 +1,10 @@
 {
   "repository": "https://github.com/github/spec-kit",
-  "tag": "v1.5.0",
-  "version": "1.5.0",
-  "commit": "5e688358d1b016b4ea9ff0c06d463e0a526bdecf",
+  "tag": "v1.5.1",
+  "version": "1.5.1",
+  "commit": "76b80b5f439b7413978c2b28c752a09f92918b3e",
   "port_repository": "https://github.com/goedgecloud/sdlc-ai-spec",
-  "port_version": "1.5.0-sdlc.10",
+  "port_version": "1.5.1-sdlc.10",
   "port_revision": 10,
   "port_author": "Blade",
   "profile": {
